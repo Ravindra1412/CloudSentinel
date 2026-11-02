@@ -1947,6 +1947,281 @@ class TestNetworkBroadNaclRule:
         assert summary.successful_checks == 1
         assert any("Evaluated partial Network ACL evidence" in err for err in summary.errors)
 
+    def test_nacl_allows_ssh_22_from_ipv6_world_generates_finding(self):
+        """Network ACL with ingress rule allowing ::/0 on TCP 22 generates a finding."""
+        nacl = {
+            "nacl_id": "acl-v6ssh01",
+            "vpc_id": "vpc-01",
+            "associated_subnet_ids": ["subnet-01"],
+            "ingress_rules": [
+                {
+                    "rule_number": 100,
+                    "protocol": "6",
+                    "rule_action": "allow",
+                    "ipv6_cidr_block": "::/0",
+                    "from_port": 22,
+                    "to_port": 22,
+                }
+            ],
+        }
+        data = build_collected_nacl_data([nacl])
+        summary = ExecutionSummary()
+        rule = NetworkBroadNaclRule()
+        findings = rule.evaluate(data, execution_summary=summary)
+
+        assert len(findings) == 1
+        f = findings[0]
+        assert f.rule_id == "NET-008"
+        assert f.severity == Severity.HIGH
+        assert f.cis_id == "5.1"
+        assert f.evidence["exposed_ports"] == [22]
+        assert len(f.evidence["violating_rules"]) == 1
+        assert f.evidence["violating_rules"][0]["ipv6_cidr_block"] == "::/0"
+        assert summary.successful_checks == 1
+        assert summary.status == ScanStatus.COMPLETE
+
+    def test_nacl_allows_rdp_3389_from_ipv6_world_generates_finding(self):
+        """Network ACL with ingress rule allowing ::/0 on TCP 3389 generates a finding."""
+        nacl = {
+            "nacl_id": "acl-v6rdp01",
+            "vpc_id": "vpc-01",
+            "associated_subnet_ids": ["subnet-01"],
+            "ingress_rules": [
+                {
+                    "rule_number": 100,
+                    "protocol": "6",
+                    "rule_action": "allow",
+                    "ipv6_cidr_block": "::/0",
+                    "from_port": 3389,
+                    "to_port": 3389,
+                }
+            ],
+        }
+        data = build_collected_nacl_data([nacl])
+        rule = NetworkBroadNaclRule()
+        findings = rule.evaluate(data)
+
+        assert len(findings) == 1
+        assert findings[0].evidence["exposed_ports"] == [3389]
+        assert findings[0].evidence["violating_rules"][0]["ipv6_cidr_block"] == "::/0"
+
+    def test_single_finding_consolidates_ipv4_and_ipv6_world_rules(self):
+        """Network ACL allowing SSH via IPv4 0.0.0.0/0 and RDP via IPv6 ::/0 generates exactly ONE finding."""
+        nacl = {
+            "nacl_id": "acl-v4v6both01",
+            "vpc_id": "vpc-01",
+            "associated_subnet_ids": ["subnet-01"],
+            "ingress_rules": [
+                {
+                    "rule_number": 100,
+                    "protocol": "6",
+                    "rule_action": "allow",
+                    "cidr_block": "0.0.0.0/0",
+                    "from_port": 22,
+                    "to_port": 22,
+                },
+                {
+                    "rule_number": 110,
+                    "protocol": "6",
+                    "rule_action": "allow",
+                    "ipv6_cidr_block": "::/0",
+                    "from_port": 3389,
+                    "to_port": 3389,
+                },
+            ],
+        }
+        data = build_collected_nacl_data([nacl])
+        rule = NetworkBroadNaclRule()
+        findings = rule.evaluate(data)
+
+        assert len(findings) == 1
+        f = findings[0]
+        assert f.evidence["exposed_ports"] == [22, 3389]
+        assert len(f.evidence["violating_rules"]) == 2
+
+    def test_single_finding_consolidates_both_ipv4_and_ipv6_for_same_port(self):
+        """Network ACL allowing SSH from both 0.0.0.0/0 and ::/0 generates ONE finding with both violating rules."""
+        nacl = {
+            "nacl_id": "acl-dualssh01",
+            "vpc_id": "vpc-01",
+            "associated_subnet_ids": ["subnet-01"],
+            "ingress_rules": [
+                {
+                    "rule_number": 100,
+                    "protocol": "6",
+                    "rule_action": "allow",
+                    "cidr_block": "0.0.0.0/0",
+                    "from_port": 22,
+                    "to_port": 22,
+                },
+                {
+                    "rule_number": 110,
+                    "protocol": "6",
+                    "rule_action": "allow",
+                    "ipv6_cidr_block": "::/0",
+                    "from_port": 22,
+                    "to_port": 22,
+                },
+            ],
+        }
+        data = build_collected_nacl_data([nacl])
+        rule = NetworkBroadNaclRule()
+        findings = rule.evaluate(data)
+
+        assert len(findings) == 1
+        f = findings[0]
+        assert f.evidence["exposed_ports"] == [22]
+        assert len(f.evidence["violating_rules"]) == 2
+
+    def test_first_match_ipv6_world_deny_blocks_subsequent_ipv6_allow(self):
+        """Rule 50 DENY ::/0 precedes Rule 100 ALLOW ::/0: IPv6 world traffic is blocked (compliant)."""
+        nacl = {
+            "nacl_id": "acl-v6denyfirst01",
+            "vpc_id": "vpc-01",
+            "associated_subnet_ids": ["subnet-01"],
+            "ingress_rules": [
+                {
+                    "rule_number": 50,
+                    "protocol": "6",
+                    "rule_action": "deny",
+                    "ipv6_cidr_block": "::/0",
+                    "from_port": 22,
+                    "to_port": 22,
+                },
+                {
+                    "rule_number": 100,
+                    "protocol": "6",
+                    "rule_action": "allow",
+                    "ipv6_cidr_block": "::/0",
+                    "from_port": 22,
+                    "to_port": 22,
+                },
+            ],
+        }
+        data = build_collected_nacl_data([nacl])
+        rule = NetworkBroadNaclRule()
+        findings = rule.evaluate(data)
+
+        assert len(findings) == 0
+
+    def test_ipv4_world_deny_does_not_block_ipv6_world_allow(self):
+        """Rule 50 DENY 0.0.0.0/0 does NOT block Rule 100 ALLOW ::/0: IPv6 world traffic remains exposed."""
+        nacl = {
+            "nacl_id": "acl-v4denyv6allow01",
+            "vpc_id": "vpc-01",
+            "associated_subnet_ids": ["subnet-01"],
+            "ingress_rules": [
+                {
+                    "rule_number": 50,
+                    "protocol": "6",
+                    "rule_action": "deny",
+                    "cidr_block": "0.0.0.0/0",
+                    "from_port": 22,
+                    "to_port": 22,
+                },
+                {
+                    "rule_number": 100,
+                    "protocol": "6",
+                    "rule_action": "allow",
+                    "ipv6_cidr_block": "::/0",
+                    "from_port": 22,
+                    "to_port": 22,
+                },
+            ],
+        }
+        data = build_collected_nacl_data([nacl])
+        rule = NetworkBroadNaclRule()
+        findings = rule.evaluate(data)
+
+        assert len(findings) == 1
+        assert findings[0].evidence["exposed_ports"] == [22]
+        assert findings[0].evidence["violating_rules"][0]["rule_number"] == 100
+
+    def test_narrower_ipv6_cidr_does_not_generate_unrestricted_finding(self):
+        """Rule allowing narrower IPv6 CIDR (e.g. 2001:db8::/32) does NOT trigger unrestricted finding."""
+        nacl = {
+            "nacl_id": "acl-narrowv601",
+            "vpc_id": "vpc-01",
+            "associated_subnet_ids": ["subnet-01"],
+            "ingress_rules": [
+                {
+                    "rule_number": 100,
+                    "protocol": "6",
+                    "rule_action": "allow",
+                    "ipv6_cidr_block": "2001:db8::/32",
+                    "from_port": 22,
+                    "to_port": 22,
+                }
+            ],
+        }
+        data = build_collected_nacl_data([nacl])
+        rule = NetworkBroadNaclRule()
+        findings = rule.evaluate(data)
+
+        assert len(findings) == 0
+
+    def test_has_active_igw_route_confirmed_true_for_ipv6_default_route(self):
+        """has_active_igw_route is True when route table contains active ::/0 route to attached IGW."""
+        nacl = {
+            "nacl_id": "acl-v6igw01",
+            "vpc_id": "vpc-01",
+            "associated_subnet_ids": ["subnet-pub-v6"],
+            "ingress_rules": [
+                {
+                    "rule_number": 100,
+                    "protocol": "6",
+                    "rule_action": "allow",
+                    "ipv6_cidr_block": "::/0",
+                    "from_port": 22,
+                    "to_port": 22,
+                }
+            ],
+        }
+        subnets = [{"subnet_id": "subnet-pub-v6", "vpc_id": "vpc-01"}]
+        route_tables = [
+            {
+                "route_table_id": "rt-pub-v6",
+                "vpc_id": "vpc-01",
+                "is_main": False,
+                "associated_subnet_ids": ["subnet-pub-v6"],
+                "routes": [
+                    {"destination_ipv6_cidr": "::/0", "gateway_id": "igw-01", "state": "active"},
+                ],
+            }
+        ]
+        igws = [{"igw_id": "igw-01", "attached_vpc_ids": ["vpc-01"]}]
+
+        data = build_collected_nacl_data([nacl], subnets=subnets, route_tables=route_tables, internet_gateways=igws)
+        rule = NetworkBroadNaclRule()
+        findings = rule.evaluate(data)
+
+        assert len(findings) == 1
+        assert findings[0].evidence["has_active_igw_route"] is True
+
+    def test_missing_ipv6_fields_safely_handled(self):
+        """Ingress rule with None or missing ipv6_cidr_block does not raise errors or create false findings."""
+        nacl = {
+            "nacl_id": "acl-missingv601",
+            "vpc_id": "vpc-01",
+            "associated_subnet_ids": ["subnet-01"],
+            "ingress_rules": [
+                {
+                    "rule_number": 100,
+                    "protocol": "6",
+                    "rule_action": "allow",
+                    "ipv6_cidr_block": None,
+                    "cidr_block": None,
+                    "from_port": 22,
+                    "to_port": 22,
+                }
+            ],
+        }
+        data = build_collected_nacl_data([nacl])
+        rule = NetworkBroadNaclRule()
+        findings = rule.evaluate(data)
+
+        assert len(findings) == 0
+
 
 # =============================================================================
 # Helper Fixtures & Builders for NET-005 (Correlated EC2 Public Exposure)
@@ -2828,5 +3103,127 @@ class TestNetworkEC2ExposureRule:
         assert len(findings) == 1
         assert findings[0].severity == Severity.HIGH
         assert 22 in findings[0].evidence["exposed_service_ports"]
+
+    # --- Scenario 41: CS-AUDIT-03 Multi-ENI Distinct Findings & Resource IDs ---
+    def test_multi_eni_distinct_findings_and_resource_ids(self):
+        """41. Single instance with two independently exposed ENIs produces two distinct findings with stable ENI resource IDs."""
+        setup = build_exposure_setup(instance_id="i-multi01", eni_id="eni-01", primary_public_ip="54.210.1.1")
+        sec_eni = {
+            "eni_id": "eni-02",
+            "subnet_id": "subnet-0123456789abcdef0",
+            "vpc_id": "vpc-0123456789abcdef0",
+            "primary_public_ip": "54.210.2.2",
+            "elastic_ip": None,
+            "private_ip_addresses": ["10.0.1.51"],
+            "assigned_ipv6_addresses": [],
+            "globally_routable_ipv6_addresses": [],
+            "security_group_ids": ["sg-0123456789abcdef0"],
+            "status": "in-use",
+            "tags": {},
+        }
+        setup["instances"][0]["network_interfaces"].append(sec_eni)
+
+        rule = NetworkEC2ExposureRule()
+        findings = rule.evaluate(setup)
+
+        assert len(findings) == 2
+        res_ids = [f.resource_id for f in findings]
+        assert "arn:aws:ec2:us-east-1::network-interface/eni-01" in res_ids
+        assert "arn:aws:ec2:us-east-1::network-interface/eni-02" in res_ids
+
+        for f in findings:
+            assert f.evidence["instance_id"] == "i-multi01"
+            assert f.evidence["instance_arn"] == "arn:aws:ec2:us-east-1::instance/i-multi01"
+            assert f.evidence["eni_id"] in ("eni-01", "eni-02")
+
+    # --- Scenario 42: CS-AUDIT-03 Multi-ENI Different Severities Preserved ---
+    def test_multi_eni_different_exposure_severities_preserved(self):
+        """42. Multiple ENIs with differing exposure severities (MEDIUM on ENI-1, HIGH on ENI-2) are both preserved."""
+        setup = build_exposure_setup(
+            instance_id="i-multi-sev",
+            eni_id="eni-web",
+            sg_id="sg-web",
+            sg_inbound_rules=[
+                {"protocol": "6", "from_port": 80, "to_port": 80, "ipv4_cidrs": ["0.0.0.0/0"]}
+            ],
+            primary_public_ip="54.210.1.1",
+        )
+        sg_ssh = {
+            "group_id": "sg-ssh",
+            "group_name": "ssh-sg",
+            "vpc_id": "vpc-0123456789abcdef0",
+            "description": "SSH SG",
+            "inbound_rules": [
+                {"protocol": "6", "from_port": 22, "to_port": 22, "ipv4_cidrs": ["0.0.0.0/0"]}
+            ],
+            "outbound_rules": [],
+            "tags": {},
+        }
+        setup["security_groups"].append(sg_ssh)
+
+        eni_ssh = {
+            "eni_id": "eni-ssh",
+            "subnet_id": "subnet-0123456789abcdef0",
+            "vpc_id": "vpc-0123456789abcdef0",
+            "primary_public_ip": "54.210.2.2",
+            "elastic_ip": None,
+            "private_ip_addresses": ["10.0.1.52"],
+            "assigned_ipv6_addresses": [],
+            "globally_routable_ipv6_addresses": [],
+            "security_group_ids": ["sg-ssh"],
+            "status": "in-use",
+            "tags": {},
+        }
+        setup["instances"][0]["network_interfaces"].append(eni_ssh)
+
+        rule = NetworkEC2ExposureRule()
+        findings = rule.evaluate(setup)
+
+        assert len(findings) == 2
+        by_eni = {f.evidence["eni_id"]: f for f in findings}
+        assert by_eni["eni-web"].severity == Severity.MEDIUM
+        assert by_eni["eni-ssh"].severity == Severity.HIGH
+
+    # --- Scenario 43: CS-AUDIT-03 CLI Deduplication Preserves All Distinct ENIs ---
+    def test_multi_eni_cli_deduplication_preserves_both_enis(self):
+        """43. CLI deduplication preserves both ENI findings because their resource_ids are distinct."""
+        from cloudsentinel.cli import deduplicate_findings
+
+        setup = build_exposure_setup(instance_id="i-multi-dedup", eni_id="eni-01", primary_public_ip="54.210.1.1")
+        eni_02 = {
+            "eni_id": "eni-02",
+            "subnet_id": "subnet-0123456789abcdef0",
+            "vpc_id": "vpc-0123456789abcdef0",
+            "primary_public_ip": "54.210.2.2",
+            "elastic_ip": None,
+            "private_ip_addresses": ["10.0.1.52"],
+            "assigned_ipv6_addresses": [],
+            "globally_routable_ipv6_addresses": [],
+            "security_group_ids": ["sg-0123456789abcdef0"],
+            "status": "in-use",
+            "tags": {},
+        }
+        setup["instances"][0]["network_interfaces"].append(eni_02)
+
+        rule = NetworkEC2ExposureRule()
+        raw_findings = rule.evaluate(setup)
+        assert len(raw_findings) == 2
+
+        deduped = deduplicate_findings(raw_findings)
+        assert len(deduped) == 2
+        assert {f.evidence["eni_id"] for f in deduped} == {"eni-01", "eni-02"}
+
+    # --- Scenario 44: Duplicate ENI in Payload Does Not Duplicate Findings ---
+    def test_duplicate_same_eni_in_instance_deduplicated(self):
+        """44. Duplicate entry for the exact same ENI in the collected payload does not produce duplicate findings."""
+        setup = build_exposure_setup(instance_id="i-dup-eni", eni_id="eni-same", primary_public_ip="54.210.1.1")
+        same_eni_copy = dict(setup["instances"][0]["network_interfaces"][0])
+        setup["instances"][0]["network_interfaces"].append(same_eni_copy)
+
+        rule = NetworkEC2ExposureRule()
+        findings = rule.evaluate(setup)
+
+        assert len(findings) == 1
+        assert findings[0].evidence["eni_id"] == "eni-same"
 
 

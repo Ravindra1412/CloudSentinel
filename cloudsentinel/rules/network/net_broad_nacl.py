@@ -13,14 +13,15 @@ even if individual Security Groups restrict access.
 
 EVALUATION SEMANTICS:
     - Evaluates numbered ingress rules in strict ascending numerical order (1 to 32766).
-    - Preserves first-match semantics: if a 0.0.0.0/0 DENY rule is evaluated before an ALLOW rule,
-      traffic from 0.0.0.0/0 is blocked and compliant.
-    - Specific-IP DENY rules (e.g. 1.2.3.4/32 DENY) do NOT block 0.0.0.0/0; the remaining world
-      traffic continues to subsequent rules.
+    - Preserves first-match semantics: if a 0.0.0.0/0 or ::/0 DENY rule is evaluated before an ALLOW rule,
+      traffic from that address family is blocked and compliant.
+    - Evaluates IPv4 (0.0.0.0/0) and IPv6 (::/0) independently per target administration port.
+    - Specific-IP or narrower CIDR DENY rules (e.g. 1.2.3.4/32 or 2001:db8::/32 DENY) do NOT block 0.0.0.0/0 or ::/0;
+      the remaining world traffic continues to subsequent rules.
     - Generates exactly ONE finding per Network ACL, consolidating all exposed management ports
       and their corresponding first matching ALLOW rules.
-    - Enriches evidence with associated subnet routing details (has_active_igw_route) without
-      claiming confirmed end-to-end EC2 reachability (evaluated separately by NET-005).
+    - Enriches evidence with associated subnet routing details (has_active_igw_route) for IPv4 and IPv6 default routes
+      without claiming confirmed end-to-end EC2 reachability (evaluated separately by NET-005).
 
 READ-ONLY GUARANTEE:
     This rule performs in-memory evaluation of normalized Network ACL and routing data
@@ -47,16 +48,35 @@ class NetworkBroadNaclRule(BaseRule):
     severity = Severity.HIGH
     cis_id = "5.1"
     description = (
-        "Network ACL contains an ingress rule permitting unrestricted access (0.0.0.0/0) to "
+        "Network ACL contains an ingress rule permitting unrestricted access (0.0.0.0/0 or ::/0) to "
         "remote administration ports (SSH port 22 or RDP port 3389). CIS AWS Foundations Benchmark "
         "Control 5.1 requires ensuring no Network ACLs allow unrestricted ingress to administrative "
         "ports at the subnet boundary."
     )
     remediation = (
-        "Replace or remove permissive Network ACL ingress rules allowing 0.0.0.0/0 on ports 22 and 3389: "
+        "Replace or remove permissive Network ACL ingress rules allowing 0.0.0.0/0 or ::/0 on ports 22 and 3389: "
         "aws ec2 replace-network-acl-entry --network-acl-id <nacl-id> --rule-number <num> "
         "--protocol tcp --port-range From=22,To=22 --cidr-block <trusted-cidr> --rule-action allow"
     )
+
+    @staticmethod
+    def _matches_port(rule: dict[str, Any], port: int) -> bool:
+        """Check whether a Network ACL rule covers the target TCP port."""
+        proto = str(rule.get("protocol") or "-1").lower().strip()
+        if proto not in ("-1", "6", "tcp"):
+            return False
+        from_p = rule.get("from_port")
+        to_p = rule.get("to_port")
+        if proto == "-1" and from_p is None and to_p is None:
+            return True
+        if from_p is not None and to_p is not None:
+            try:
+                fp_int = int(from_p)
+                tp_int = int(to_p)
+                return fp_int <= port <= tp_int
+            except (ValueError, TypeError):
+                return False
+        return False
 
     def evaluate(
         self,
@@ -71,7 +91,7 @@ class NetworkBroadNaclRule(BaseRule):
             execution_summary: Optional ExecutionSummary tracking check execution stats and status.
 
         Returns:
-            List of Finding objects for any Network ACLs exposing ports 22 or 3389 to 0.0.0.0/0.
+            List of Finding objects for any Network ACLs exposing ports 22 or 3389 to 0.0.0.0/0 or ::/0.
         """
         findings: list[Finding] = []
         is_valid, network_acls, region = validate_nacl_evidence(
@@ -137,57 +157,69 @@ class NetworkBroadNaclRule(BaseRule):
 
             sorted_ingress.sort(key=lambda r: r["_num"])
 
-            # Evaluate each target administration port under strict ascending first-match semantics
-            exposed_ports_map: dict[int, dict[str, Any]] = {}
+            # Evaluate each target administration port under strict ascending first-match semantics.
+            # IPv4 (0.0.0.0/0) and IPv6 (::/0) evaluate independently per port.
+            exposed_ports: set[int] = set()
+            violating_rules_by_number: dict[int, dict[str, Any]] = {}
 
             for port in target_ports:
+                ipv4_decided = False
+                ipv6_decided = False
+
                 for rule in sorted_ingress:
-                    proto = str(rule.get("protocol") or "-1").lower().strip()
-                    # Port 22 and 3389 are TCP services; rules must match TCP (6) or All Traffic (-1)
-                    if proto not in ("-1", "6", "tcp"):
+                    if not self._matches_port(rule, port):
                         continue
 
+                    proto = str(rule.get("protocol") or "-1").lower().strip()
                     from_p = rule.get("from_port")
                     to_p = rule.get("to_port")
-
-                    # Port interval match
-                    port_matches = False
-                    if proto == "-1" and from_p is None and to_p is None:
-                        port_matches = True
-                    elif from_p is not None and to_p is not None:
-                        try:
-                            fp_int = int(from_p)
-                            tp_int = int(to_p)
-                            if fp_int <= port <= tp_int:
-                                port_matches = True
-                        except (ValueError, TypeError):
-                            pass
-
-                    if not port_matches:
-                        continue
-
-                    cidr = str(rule.get("cidr_block") or "").strip()
                     action = str(rule.get("rule_action") or "deny").lower().strip()
+                    cidr_v4 = str(rule.get("cidr_block") or "").strip()
+                    cidr_v6 = str(rule.get("ipv6_cidr_block") or "").strip()
+                    r_num = rule["_num"]
 
-                    # First match for 0.0.0.0/0 determines exposure:
-                    if cidr == "0.0.0.0/0":
-                        if action == "deny":
-                            # World DENY matched first: traffic from 0.0.0.0/0 is blocked for this port
-                            break
-                        elif action == "allow":
-                            # World ALLOW matched: port is exposed to the world by this rule
-                            exposed_ports_map[port] = {
-                                "rule_number": rule["_num"],
-                                "protocol": proto,
-                                "from_port": from_p,
-                                "to_port": to_p,
-                                "cidr_block": cidr,
-                                "rule_action": "allow",
-                            }
-                            break
-                    # Rules for specific IPs (e.g. 1.2.3.4/32) do not cover 0.0.0.0/0 and do not stop evaluation
+                    # IPv4 evaluation
+                    if not ipv4_decided and cidr_v4:
+                        if cidr_v4 == "0.0.0.0/0":
+                            if action == "deny":
+                                ipv4_decided = True
+                            elif action == "allow":
+                                ipv4_decided = True
+                                exposed_ports.add(port)
+                                if r_num not in violating_rules_by_number:
+                                    violating_rules_by_number[r_num] = {
+                                        "rule_number": r_num,
+                                        "protocol": proto,
+                                        "from_port": from_p,
+                                        "to_port": to_p,
+                                        "cidr_block": cidr_v4,
+                                        "rule_action": "allow",
+                                    }
 
-            if exposed_ports_map:
+                    # IPv6 evaluation
+                    if not ipv6_decided and cidr_v6:
+                        if cidr_v6 == "::/0":
+                            if action == "deny":
+                                ipv6_decided = True
+                            elif action == "allow":
+                                ipv6_decided = True
+                                exposed_ports.add(port)
+                                if r_num not in violating_rules_by_number:
+                                    violating_rules_by_number[r_num] = {
+                                        "rule_number": r_num,
+                                        "protocol": proto,
+                                        "from_port": from_p,
+                                        "to_port": to_p,
+                                        "ipv6_cidr_block": cidr_v6,
+                                        "rule_action": "allow",
+                                    }
+                                else:
+                                    violating_rules_by_number[r_num]["ipv6_cidr_block"] = cidr_v6
+
+                    if ipv4_decided and ipv6_decided:
+                        break
+
+            if exposed_ports:
                 # Resolve has_active_igw_route context:
                 # - True: Confirmed true (at least one associated subnet has an active route to an attached IGW)
                 # - False: Confirmed false (routing evidence complete, and no associated subnet routes to an IGW)
@@ -202,8 +234,11 @@ class NetworkBroadNaclRule(BaseRule):
                             rt = resolve_subnet_route_table(sub_id, vpc_id, route_tables)  # type: ignore[arg-type]
                             if rt:
                                 for r_entry in (rt.get("routes") or []):
+                                    dest_v4 = r_entry.get("destination_cidr") or r_entry.get("destination_cidr_block")
+                                    dest_v6 = r_entry.get("destination_ipv6_cidr") or r_entry.get("destination_ipv6_cidr_block")
+                                    is_default_route = dest_v4 == "0.0.0.0/0" or dest_v6 == "::/0"
                                     if (
-                                        r_entry.get("destination_cidr") == "0.0.0.0/0"
+                                        is_default_route
                                         and str(r_entry.get("state") or "").lower() == "active"
                                     ):
                                         gw = str(r_entry.get("gateway_id") or "")
@@ -218,10 +253,21 @@ class NetworkBroadNaclRule(BaseRule):
                 else:
                     has_active_igw_route = None
 
-                exposed_port_list = sorted(exposed_ports_map.keys())
-                violating_rules = [exposed_ports_map[p] for p in exposed_port_list]
+                exposed_port_list = sorted(exposed_ports)
+                violating_rules = [
+                    violating_rules_by_number[num]
+                    for num in sorted(violating_rules_by_number.keys())
+                ]
                 ports_str = "/".join(str(p) for p in exposed_port_list)
                 resource_arn = f"arn:aws:ec2:{region}::network-acl/{nacl_id}"
+
+                first_viol = violating_rules[0]
+                first_rule_num = first_viol.get("rule_number")
+                first_port = exposed_port_list[0]
+                if first_viol.get("ipv6_cidr_block") and not first_viol.get("cidr_block"):
+                    cidr_flag = "--ipv6-cidr-block <trusted-ipv6-cidr>"
+                else:
+                    cidr_flag = "--cidr-block <trusted-cidr>"
 
                 findings.append(
                     self.build_finding(
@@ -243,16 +289,16 @@ class NetworkBroadNaclRule(BaseRule):
                             ),
                             "details": (
                                 f"Network ACL '{nacl_id}' in VPC '{vpc_id}' allows unrestricted public ingress "
-                                f"(0.0.0.0/0) to remote administration port(s) {ports_str} across "
+                                f"(0.0.0.0/0 or ::/0) to remote administration port(s) {ports_str} across "
                                 f"{len(violating_rules)} rule(s)."
                             ),
                         },
                         remediation_override=(
-                            f"Modify Network ACL '{nacl_id}' in VPC '{vpc_id}' to remove or restrict 0.0.0.0/0 "
+                            f"Modify Network ACL '{nacl_id}' in VPC '{vpc_id}' to remove or restrict unrestricted "
                             f"ingress rules for remote administration port(s) {ports_str}: "
                             f"aws ec2 replace-network-acl-entry --network-acl-id {nacl_id} --rule-number "
-                            f"{violating_rules[0]['rule_number']} --protocol tcp --port-range From={exposed_port_list[0]},To={exposed_port_list[0]} "
-                            f"--cidr-block <trusted-cidr> --rule-action allow"
+                            f"{first_rule_num} --protocol tcp --port-range From={first_port},To={first_port} "
+                            f"{cidr_flag} --rule-action allow"
                         ),
                     )
                 )

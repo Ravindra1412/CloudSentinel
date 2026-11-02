@@ -339,6 +339,7 @@ class NetworkEC2ExposureRule(BaseRule):
                 continue
 
             # Evaluate each Network Interface (ENI) strictly independently
+            seen_enis: set[str] = set()
             for eni in enis:
                 if not isinstance(eni, dict):
                     if execution_summary is not None:
@@ -349,6 +350,10 @@ class NetworkEC2ExposureRule(BaseRule):
                     continue
 
                 eni_id = str(eni.get("eni_id") or "unknown")
+                if eni_id != "unknown" and eni_id in seen_enis:
+                    continue
+                if eni_id != "unknown":
+                    seen_enis.add(eni_id)
                 primary_ip = eni.get("primary_public_ip")
                 eip = eni.get("elastic_ip")
                 v6_addrs = eni.get("globally_routable_ipv6_addresses") or []
@@ -689,13 +694,14 @@ class NetworkEC2ExposureRule(BaseRule):
                     has_v6 = any(f["address_family"] == "IPv6" for f in confirmed_flows)
                     family_str = "dual-stack" if (has_v4 and has_v6) else ("IPv4" if has_v4 else "IPv6")
 
-                    resource_arn = f"arn:aws:ec2:{region}::instance/{inst_id}"
+                    resource_arn = f"arn:aws:ec2:{region}::network-interface/{eni_id}"
                     findings.append(
                         self.build_finding(
                             resource_id=resource_arn,
                             severity_override=finding_sev,
                             evidence={
                                 "instance_id": inst_id,
+                                "instance_arn": f"arn:aws:ec2:{region}::instance/{inst_id}",
                                 "instance_state": inst_state,
                                 "eni_id": eni_id,
                                 "vpc_id": vpc_id,
