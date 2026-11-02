@@ -145,11 +145,11 @@ class CloudTrailCloudWatchRule(BaseRule):
                 execution_summary.status = ScanStatus.PARTIAL
 
         if execution_summary is not None:
-            if findings:
-                execution_summary.add_failure(
-                    f"CT-003: Found {len(findings)} trail(s) without complete CloudWatch Logs integration."
-                )
-            elif not has_operational_limitation:
+            if has_operational_limitation:
+                execution_summary.status = ScanStatus.PARTIAL
+                execution_summary.total_checks += 1
+                execution_summary.failed_checks += 1
+            else:
                 execution_summary.add_success()
 
         return findings

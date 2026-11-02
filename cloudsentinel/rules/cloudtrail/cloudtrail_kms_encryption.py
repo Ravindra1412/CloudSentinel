@@ -177,14 +177,15 @@ class CloudTrailKMSEncryptionRule(BaseRule):
             # Otherwise: key_manager == "CUSTOMER" and key_state == "Enabled" -> COMPLIANT
 
         if execution_summary is not None:
-            if findings:
-                execution_summary.add_failure(
-                    f"CT-004: Found {len(findings)} trail(s) lacking compliant customer-managed KMS encryption."
-                )
-            elif not any(
+            has_kms_limitation = any(
                 (t.get("kms_key_details") or {}).get("status") in ("ACCESS_DENIED", "ERROR")
                 for t in trails
-            ):
+            )
+            if has_kms_limitation:
+                execution_summary.status = ScanStatus.PARTIAL
+                execution_summary.total_checks += 1
+                execution_summary.failed_checks += 1
+            else:
                 execution_summary.add_success()
 
         return findings

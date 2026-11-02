@@ -105,13 +105,9 @@ class CloudTrailLogValidationRule(BaseRule):
                 if limitation_msg not in execution_summary.errors:
                     execution_summary.errors.append(limitation_msg)
                 execution_summary.status = ScanStatus.PARTIAL
-
-            # 2. Record findings or successful check
-            if findings:
-                execution_summary.add_failure(
-                    f"CT-002: Found {len(findings)} trail(s) with log file integrity validation disabled."
-                )
-            elif not is_discovery_incomplete:
+                execution_summary.total_checks += 1
+                execution_summary.failed_checks += 1
+            else:
                 execution_summary.add_success()
 
         return findings
