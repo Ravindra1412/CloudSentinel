@@ -285,6 +285,8 @@ CloudSentil_Project/
 ├── requirements.txt                    # Project dependencies
 ├── cloudsentinel/                      # Core package
 │   ├── __init__.py                     # Package metadata (__version__ = "0.1.0")
+│   ├── __main__.py                     # Module execution entry point (python -m cloudsentinel)
+│   ├── cli.py                          # CLI parser, orchestration & exit codes
 │   ├── session.py                      # AWS SessionManager & STS credential verification
 │   ├── collectors/                     # Read-only resource collectors
 │   │   ├── __init__.py
@@ -316,6 +318,7 @@ CloudSentil_Project/
     ├── test_session.py                 # SessionManager tests (11 tests)
     ├── test_finding_model.py           # Finding model tests (10 tests)
     ├── test_reporters.py               # Reporter tests (10 tests)
+    ├── test_cli.py                     # CLI parser & orchestration tests (53 tests)
     ├── test_s3_collector.py            # S3Collector tests (8 tests)
     ├── test_s3_rules.py                # S3 rules tests (18 tests)
     ├── test_iam_collector.py           # IAMCollector tests (19 tests)
@@ -338,9 +341,10 @@ CloudSentil_Project/
 - AWS CLI configured with valid read-only credentials (e.g., using the AWS-managed `SecurityAudit` policy).
 
 ### 1. Clone the Repository
+Clone the repository using HTTPS (requires GitHub authentication for authorized access to this private repository):
 ```bash
-git clone <repository-url>
-cd CloudSentil_Project
+git clone https://github.com/Ravindra1412/CloudSentinel.git
+cd CloudSentinel
 ```
 
 ### 2. Create and Activate a Virtual Environment
@@ -354,12 +358,16 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 ```
 
-### 3. Install Dependencies
+### 3. Install Dependencies and Package
+Install runtime and testing dependencies:
 ```bash
 pip install -r requirements.txt
 ```
 
-*(Note: Creating this `README.md` file satisfies the `readme = "README.md"` requirement in `pyproject.toml`, allowing editable installation via `pip install -e .` once authorized).*
+Optionally, install CloudSentinel in editable development mode to register the `cloudsentinel` console executable:
+```bash
+pip install -e .
+```
 
 ---
 
