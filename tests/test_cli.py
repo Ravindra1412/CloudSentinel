@@ -10,6 +10,7 @@ Copyright (c) 2026 Ravindra Swami. All rights reserved.
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 from typing import Any
@@ -36,9 +37,11 @@ from cloudsentinel.cli import (
     sort_findings,
 )
 from cloudsentinel.collectors.base import CollectorError, CollectorPermissionError
+from cloudsentinel.collectors.iam import IAMCollector
 from cloudsentinel.models.finding import Finding, Severity
 from cloudsentinel.models.summary import ExecutionSummary, ScanStatus
 from cloudsentinel.reporters.json_reporter import ReportFileError
+from cloudsentinel.rules.iam import IAMAdminAccessRule
 from cloudsentinel.rules.s3 import (
     S3DefaultEncryptionRule,
     S3PublicAccessBlockRule,
@@ -1058,3 +1061,335 @@ class TestCLIRuleExceptionAccounting:
         assert "Successful: 2" in captured.out
         assert "Failed: 1" in captured.out
         assert "Skipped: 0" in captured.out
+
+
+# =============================================================================
+# 9. IAM-004 Summary Accounting & Fallback Integration Tests (Stage 3.8.8f)
+# =============================================================================
+
+class TestCLIIAMAdminAccessAccounting:
+    """
+    Tests verifying that IAM-004 summary check-counter accounting, fallback logic,
+    and partial scan exit codes behave correctly during CLI orchestration.
+    """
+
+    def test_cli_iam_004_clean_scan_accounting(
+        self, monkeypatch, mock_identity, clean_iam_data, tmp_path
+    ):
+        """Case A: Clean IAM-004 scan accounts for exactly 1 successful check, 0 failed, status COMPLETE."""
+        monkeypatch.setattr(SessionManager, "verify_caller_identity", lambda self, *a, **k: mock_identity)
+        monkeypatch.setattr("cloudsentinel.cli.IAMCollector.collect", lambda self: clean_iam_data)
+        monkeypatch.setitem(DOMAIN_REGISTRY, "iam", (IAMCollector, [IAMAdminAccessRule]))
+
+        report_file = tmp_path / "report_iam_004_clean.json"
+        ret = main(["scan", "--domain", "iam", "--output", "both", "--report-file", str(report_file)])
+        assert ret == EXIT_SUCCESS
+
+        with open(report_file, encoding="utf-8") as f:
+            data = json.load(f)
+
+        exec_summary = data["summary"]["execution"]
+        assert exec_summary["status"] == "COMPLETE"
+        assert exec_summary["total_checks"] == 1
+        assert exec_summary["successful_checks"] == 1
+        assert exec_summary["failed_checks"] == 0
+        assert exec_summary["skipped_checks"] == 0
+        assert exec_summary["errors"] == []
+        assert data["findings"] == []
+
+    def test_cli_iam_004_one_unassessed_policy_accounting(
+        self, monkeypatch, mock_identity, clean_iam_data, tmp_path
+    ):
+        """Case B: IAM-004 with one unassessed policy accounts for exactly 1 failed check, 0 successes, status PARTIAL."""
+        test_data = copy.deepcopy(clean_iam_data)
+        test_data["users"] = [
+            {
+                "UserName": "user_with_empty_not_action",
+                "Arn": "arn:aws:iam::123456789012:user/user_with_empty_not_action",
+                "UserPolicyList": [
+                    {
+                        "PolicyName": "EmptyNotActionPol",
+                        "PolicyDocument": {
+                            "Statement": [{"Effect": "Allow", "NotAction": [], "Resource": "*"}]
+                        },
+                    }
+                ],
+                "AttachedManagedPolicies": [],
+            }
+        ]
+
+        monkeypatch.setattr(SessionManager, "verify_caller_identity", lambda self, *a, **k: mock_identity)
+        monkeypatch.setattr("cloudsentinel.cli.IAMCollector.collect", lambda self: test_data)
+        monkeypatch.setitem(DOMAIN_REGISTRY, "iam", (IAMCollector, [IAMAdminAccessRule]))
+
+        report_file = tmp_path / "report_iam_004_one_unassessed.json"
+        ret = main(["scan", "--domain", "iam", "--output", "both", "--report-file", str(report_file)])
+        assert ret == EXIT_PARTIAL_SCAN
+
+        with open(report_file, encoding="utf-8") as f:
+            data = json.load(f)
+
+        exec_summary = data["summary"]["execution"]
+        assert exec_summary["status"] == "PARTIAL"
+        assert exec_summary["total_checks"] == 1
+        assert exec_summary["successful_checks"] == 0
+        assert exec_summary["failed_checks"] == 1
+        assert exec_summary["skipped_checks"] == 0
+        assert any("IAM-004: 1 policy document(s) could not be assessed" in err for err in exec_summary["errors"])
+        assert data["findings"] == []
+
+    def test_cli_iam_004_multiple_unassessed_statements_no_counter_inflation(
+        self, monkeypatch, mock_identity, clean_iam_data, tmp_path
+    ):
+        """Case C: IAM-004 with multiple unassessed statements accounts for still exactly 1 failed check without inflation."""
+        test_data = copy.deepcopy(clean_iam_data)
+        test_data["users"] = [
+            {
+                "UserName": "user_with_multiple_bad_stmts",
+                "Arn": "arn:aws:iam::123456789012:user/user_with_multiple_bad_stmts",
+                "UserPolicyList": [
+                    {
+                        "PolicyName": "MultiBadStmtPol",
+                        "PolicyDocument": {
+                            "Statement": [
+                                {"Effect": "INVALID_1", "Action": "*", "Resource": "*"},
+                                {"Effect": "Allow", "NotAction": [], "Resource": "*"},
+                                {"Effect": "Allow", "NotAction": [123], "Resource": "*"},
+                            ]
+                        },
+                    }
+                ],
+                "AttachedManagedPolicies": [],
+            }
+        ]
+
+        monkeypatch.setattr(SessionManager, "verify_caller_identity", lambda self, *a, **k: mock_identity)
+        monkeypatch.setattr("cloudsentinel.cli.IAMCollector.collect", lambda self: test_data)
+        monkeypatch.setitem(DOMAIN_REGISTRY, "iam", (IAMCollector, [IAMAdminAccessRule]))
+
+        report_file = tmp_path / "report_iam_004_multi_stmts.json"
+        ret = main(["scan", "--domain", "iam", "--output", "both", "--report-file", str(report_file)])
+        assert ret == EXIT_PARTIAL_SCAN
+
+        with open(report_file, encoding="utf-8") as f:
+            data = json.load(f)
+
+        exec_summary = data["summary"]["execution"]
+        assert exec_summary["status"] == "PARTIAL"
+        assert exec_summary["total_checks"] == 1
+        assert exec_summary["successful_checks"] == 0
+        assert exec_summary["failed_checks"] == 1
+        assert exec_summary["skipped_checks"] == 0
+        assert any("IAM-004: 3 policy document(s) could not be assessed" in err for err in exec_summary["errors"])
+        assert data["findings"] == []
+
+    def test_cli_iam_004_unassessed_across_multiple_identities_accounting(
+        self, monkeypatch, mock_identity, clean_iam_data, tmp_path
+    ):
+        """Case D: Unassessed policies across user, group, and role account for still exactly 1 failed check."""
+        test_data = copy.deepcopy(clean_iam_data)
+        test_data["users"] = [
+            {
+                "UserName": "u1",
+                "Arn": "arn:aws:iam::123456789012:user/u1",
+                "UserPolicyList": [
+                    {"PolicyName": "p1", "PolicyDocument": {"Statement": [{"Effect": "Allow", "NotAction": [], "Resource": "*"}]}}
+                ],
+                "AttachedManagedPolicies": [],
+            }
+        ]
+        test_data["groups"] = [
+            {
+                "GroupName": "g1",
+                "Arn": "arn:aws:iam::123456789012:group/g1",
+                "GroupPolicyList": [
+                    {"PolicyName": "p2", "PolicyDocument": {"Statement": [{"Effect": "BAD", "Action": "*", "Resource": "*"}]}}
+                ],
+                "AttachedManagedPolicies": [],
+            }
+        ]
+        test_data["roles"] = [
+            {
+                "RoleName": "r1",
+                "Arn": "arn:aws:iam::123456789012:role/r1",
+                "RolePolicyList": [
+                    {"PolicyName": "p3", "PolicyDocument": {"Statement": [], "_is_malformed": True, "_error": "bad json"}}
+                ],
+                "AttachedManagedPolicies": [],
+            }
+        ]
+
+        monkeypatch.setattr(SessionManager, "verify_caller_identity", lambda self, *a, **k: mock_identity)
+        monkeypatch.setattr("cloudsentinel.cli.IAMCollector.collect", lambda self: test_data)
+        monkeypatch.setitem(DOMAIN_REGISTRY, "iam", (IAMCollector, [IAMAdminAccessRule]))
+
+        report_file = tmp_path / "report_iam_004_multi_identities.json"
+        ret = main(["scan", "--domain", "iam", "--output", "both", "--report-file", str(report_file)])
+        assert ret == EXIT_PARTIAL_SCAN
+
+        with open(report_file, encoding="utf-8") as f:
+            data = json.load(f)
+
+        exec_summary = data["summary"]["execution"]
+        assert exec_summary["status"] == "PARTIAL"
+        assert exec_summary["total_checks"] == 1
+        assert exec_summary["successful_checks"] == 0
+        assert exec_summary["failed_checks"] == 1
+        assert exec_summary["skipped_checks"] == 0
+        assert any("IAM-004: 3 policy document(s) could not be assessed" in err for err in exec_summary["errors"])
+        assert data["findings"] == []
+
+    def test_cli_iam_004_valid_finding_and_unassessed_statement_accounting(
+        self, monkeypatch, mock_identity, clean_iam_data, tmp_path
+    ):
+        """Case E: Valid finding is preserved and scan status is PARTIAL with exactly 1 failed check (not 1 success + 1 failure)."""
+        test_data = copy.deepcopy(clean_iam_data)
+        user_arn = "arn:aws:iam::123456789012:user/admin_with_unassessed_stmt"
+        test_data["users"] = [
+            {
+                "UserName": "admin_with_unassessed_stmt",
+                "Arn": user_arn,
+                "UserPolicyList": [
+                    {
+                        "PolicyName": "AdminAndUnassessedPol",
+                        "PolicyDocument": {
+                            "Statement": [
+                                # stmt 0: Valid admin grant
+                                {"Effect": "Allow", "Action": "*", "Resource": "*"},
+                                # stmt 1: Malformed / unassessed statement
+                                {"Effect": "Allow", "NotAction": [], "Resource": "*"},
+                            ]
+                        },
+                    }
+                ],
+                "AttachedManagedPolicies": [],
+            }
+        ]
+
+        monkeypatch.setattr(SessionManager, "verify_caller_identity", lambda self, *a, **k: mock_identity)
+        monkeypatch.setattr("cloudsentinel.cli.IAMCollector.collect", lambda self: test_data)
+        monkeypatch.setitem(DOMAIN_REGISTRY, "iam", (IAMCollector, [IAMAdminAccessRule]))
+
+        report_file = tmp_path / "report_iam_004_finding_and_unassessed.json"
+        ret = main(["scan", "--domain", "iam", "--output", "both", "--report-file", str(report_file)])
+        assert ret == EXIT_PARTIAL_SCAN
+
+        with open(report_file, encoding="utf-8") as f:
+            data = json.load(f)
+
+        # 1. Finding is preserved in report
+        assert len(data["findings"]) == 1
+        finding = data["findings"][0]
+        assert finding["rule_id"] == "IAM-004"
+        assert finding["resource_id"] == user_arn
+        assert finding["severity"] == "CRITICAL"
+        assert finding["evidence"]["grant_count"] == 1
+        assert len(finding["evidence"]["unassessed_policies"]) == 1
+
+        # 2. Check accounting: Exactly 1 total check, exactly 1 failed check, 0 successful checks
+        exec_summary = data["summary"]["execution"]
+        assert exec_summary["status"] == "PARTIAL"
+        assert exec_summary["total_checks"] == 1
+        assert exec_summary["successful_checks"] == 0
+        assert exec_summary["failed_checks"] == 1
+        assert exec_summary["skipped_checks"] == 0
+        assert any("IAM-004: 1 policy document(s) could not be assessed" in err for err in exec_summary["errors"])
+
+    def test_cli_iam_004_malformed_top_level_collected_data_accounting(
+        self, monkeypatch, mock_identity, tmp_path
+    ):
+        """Case F: Malformed top-level collected data (None) results in exactly 1 failed check, PARTIAL status, and no uncaught exception."""
+        monkeypatch.setattr(SessionManager, "verify_caller_identity", lambda self, *a, **k: mock_identity)
+        monkeypatch.setattr("cloudsentinel.cli.IAMCollector.collect", lambda self: None)
+        monkeypatch.setitem(DOMAIN_REGISTRY, "iam", (IAMCollector, [IAMAdminAccessRule]))
+
+        report_file = tmp_path / "report_iam_004_malformed_data.json"
+        ret = main(["scan", "--domain", "iam", "--output", "both", "--report-file", str(report_file)])
+        assert ret == EXIT_PARTIAL_SCAN
+
+        with open(report_file, encoding="utf-8") as f:
+            data = json.load(f)
+
+        exec_summary = data["summary"]["execution"]
+        assert exec_summary["status"] == "PARTIAL"
+        assert exec_summary["total_checks"] == 1
+        assert exec_summary["successful_checks"] == 0
+        assert exec_summary["failed_checks"] == 1
+        assert exec_summary["skipped_checks"] == 0
+        assert any("IAM-004: Collected data is missing or malformed" in err for err in exec_summary["errors"])
+        assert data["findings"] == []
+
+    def test_cli_iam_004_rule_exception_rollback_and_fallback_accounting(
+        self, monkeypatch, mock_identity, clean_iam_data, tmp_path, capsys
+    ):
+        """Case G: IAM-004 evaluation exception rolls back partial mutations and records exactly 1 failed check."""
+        monkeypatch.setattr(SessionManager, "verify_caller_identity", lambda self, *a, **k: mock_identity)
+        monkeypatch.setattr("cloudsentinel.cli.IAMCollector.collect", lambda self: clean_iam_data)
+        monkeypatch.setitem(DOMAIN_REGISTRY, "iam", (IAMCollector, [IAMAdminAccessRule]))
+
+        def crash_iam_004(self, data, execution_summary=None):
+            if execution_summary:
+                # Simulate partial mutation before unexpected crash
+                execution_summary.add_success()
+            raise RuntimeError("Unexpected IAM-004 internal evaluation crash")
+
+        monkeypatch.setattr("cloudsentinel.cli.IAMAdminAccessRule.evaluate", crash_iam_004)
+
+        report_file = tmp_path / "report_iam_004_crash.json"
+        ret = main(["scan", "--domain", "iam", "--output", "both", "--report-file", str(report_file)])
+        assert ret == EXIT_PARTIAL_SCAN
+
+        captured = capsys.readouterr()
+        assert "Rule IAM-004 crashed during evaluation: Unexpected IAM-004 internal evaluation crash" in captured.err
+
+        with open(report_file, encoding="utf-8") as f:
+            data = json.load(f)
+
+        exec_summary = data["summary"]["execution"]
+        assert exec_summary["status"] == "PARTIAL"
+        assert exec_summary["total_checks"] == 1
+        assert exec_summary["successful_checks"] == 0  # Reverted: no phantom success
+        assert exec_summary["failed_checks"] == 1
+        assert exec_summary["skipped_checks"] == 0
+        assert any("[IAM-004] Evaluation error: Unexpected IAM-004 internal evaluation crash" in err for err in exec_summary["errors"])
+
+    def test_cli_iam_full_domain_unassessed_accounting(
+        self, monkeypatch, mock_identity, clean_iam_data, tmp_path
+    ):
+        """Full IAM domain scan: 3 clean rules + 1 unassessed IAM-004 check yields 4 total, 3 successful, 1 failed."""
+        test_data = copy.deepcopy(clean_iam_data)
+        # Add a customer role with an unassessed statement (IAM-001, IAM-002, IAM-003 are unaffected)
+        test_data["roles"] = [
+            {
+                "RoleName": "unassessed_role",
+                "Arn": "arn:aws:iam::123456789012:role/unassessed_role",
+                "RolePolicyList": [
+                    {
+                        "PolicyName": "RoleUnassessedPol",
+                        "PolicyDocument": {
+                            "Statement": [{"Effect": "Allow", "NotAction": [], "Resource": "*"}]
+                        },
+                    }
+                ],
+                "AttachedManagedPolicies": [],
+            }
+        ]
+
+        monkeypatch.setattr(SessionManager, "verify_caller_identity", lambda self, *a, **k: mock_identity)
+        monkeypatch.setattr("cloudsentinel.cli.IAMCollector.collect", lambda self: test_data)
+        # Retain original DOMAIN_REGISTRY["iam"] containing all 4 IAM rules
+
+        report_file = tmp_path / "report_full_iam_unassessed.json"
+        ret = main(["scan", "--domain", "iam", "--output", "both", "--report-file", str(report_file)])
+        assert ret == EXIT_PARTIAL_SCAN
+
+        with open(report_file, encoding="utf-8") as f:
+            data = json.load(f)
+
+        exec_summary = data["summary"]["execution"]
+        assert exec_summary["status"] == "PARTIAL"
+        assert exec_summary["total_checks"] == 4
+        assert exec_summary["successful_checks"] == 3  # IAM-001, IAM-002, IAM-003
+        assert exec_summary["failed_checks"] == 1      # IAM-004 fallback failure
+        assert exec_summary["skipped_checks"] == 0
+        assert any("IAM-004: 1 policy document(s) could not be assessed" in err for err in exec_summary["errors"])
