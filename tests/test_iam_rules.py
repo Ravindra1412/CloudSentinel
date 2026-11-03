@@ -1503,3 +1503,596 @@ class TestIAMAdminAccessRule:
         assert summary.total_checks == 0
         assert summary.successful_checks == 0
         assert summary.failed_checks == 0
+
+
+# ============================================================================
+# IAM-003 Defensive Hardening & Summary Accounting Tests (Stage 3.9.2)
+# ============================================================================
+
+class TestIAMUserGroupPermissionsDefensiveAndAccounting:
+    """Comprehensive tests for IAM-003 defensive hardening, unassessed policy accounting, and CLI fallback."""
+
+    def test_missing_root_users_key_marks_partial(self):
+        """Missing root 'users' key indicates malformed collector output and sets status PARTIAL."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {}
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert findings == []
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 1
+        assert "IAM-003: 'users' key is missing from collected data." in summary.errors[0]
+        assert summary.total_checks == 0
+
+    def test_users_field_explicit_none_marks_partial(self):
+        """Explicit None value for 'users' key is malformed and sets status PARTIAL."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {"users": None}
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert findings == []
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 1
+        assert "IAM-003: 'users' field is malformed (expected list, got None)." in summary.errors[0]
+        assert summary.total_checks == 0
+
+    def test_non_list_users_field_marks_partial(self):
+        """Non-list container for 'users' is malformed and sets status PARTIAL."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {"users": "invalid_users_container"}
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert findings == []
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 1
+        assert "IAM-003: 'users' field is malformed (expected list, got str)." in summary.errors[0]
+        assert summary.total_checks == 0
+
+    def test_empty_root_users_list_clean_success(self):
+        """Legitimate empty account (users: []) evaluates cleanly with status COMPLETE and zero errors."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {"users": []}
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert findings == []
+        assert summary.status == ScanStatus.COMPLETE
+        assert summary.errors == []
+        assert summary.total_checks == 0
+
+    def test_malformed_user_entries_skipped_and_tracked(self):
+        """Non-dict user elements are skipped and tracked as unassessed items."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {"users": [None, "user_string", 123]}
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert findings == []
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 1
+        err = summary.errors[0]
+        assert "IAM-003: 3 policy attachment or identity item(s) could not be fully assessed" in err
+        assert "user_index_0:malformed_entry" in err
+        assert "user_index_1:malformed_entry" in err
+        assert "user_index_2:malformed_entry" in err
+
+    def test_missing_user_name_with_direct_policy(self):
+        """User missing UserName preserves direct policy finding with fallback name and logs identity limitation."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        user_arn = "arn:aws:iam::123456789012:user/unnamed_user"
+        data = {
+            "users": [
+                {
+                    "Arn": user_arn,
+                    "UserPolicyList": [{"PolicyName": "DirectInline"}],
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert len(findings) == 1
+        f = findings[0]
+        assert f.resource_id == user_arn
+        assert f.evidence["user_name"] == "UNKNOWN_USER_0"
+        assert f.evidence["direct_inline_policies"] == ["DirectInline"]
+        assert f.evidence["identity_metadata_note"] == "User identity metadata (UserName or Arn) was missing or invalid."
+        assert summary.status == ScanStatus.PARTIAL
+        assert any("user_index_0:missing_user_name" in err for err in summary.errors)
+
+    def test_missing_arn_with_direct_policy(self):
+        """User missing Arn preserves direct policy finding using convention ARN and logs identity limitation."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserName": "bob_no_arn",
+                    "UserPolicyList": [{"PolicyName": "DirectInline"}],
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert len(findings) == 1
+        f = findings[0]
+        assert f.resource_id == "arn:aws:iam:::user/bob_no_arn"
+        assert f.evidence["user_name"] == "bob_no_arn"
+        assert f.evidence["identity_metadata_note"] == "User identity metadata (UserName or Arn) was missing or invalid."
+        assert summary.status == ScanStatus.PARTIAL
+        assert any("user:bob_no_arn:missing_arn" in err for err in summary.errors)
+
+    def test_missing_both_user_name_and_arn_with_direct_policy(self):
+        """User missing both UserName and Arn preserves finding with non-misleading fallback ID."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserPolicyList": [{"PolicyName": "DirectInline"}],
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert len(findings) == 1
+        f = findings[0]
+        assert f.resource_id == "arn:aws:iam:::user/unnamed_user_index_0"
+        assert f.evidence["user_name"] == "UNKNOWN_USER_0"
+        assert f.evidence["identity_metadata_note"] == "User identity metadata (UserName or Arn) was missing or invalid."
+        assert summary.status == ScanStatus.PARTIAL
+        err = summary.errors[0]
+        assert "user_index_0:missing_user_name" in err
+        assert "user_index_0:missing_arn" in err
+
+    def test_missing_optional_policy_fields_clean(self):
+        """Omitted optional policy attachment fields are treated as clean empty lists."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserName": "clean_user",
+                    "Arn": "arn:aws:iam::123456789012:user/clean_user",
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert findings == []
+        assert summary.status == ScanStatus.COMPLETE
+        assert summary.errors == []
+
+    def test_empty_optional_policy_lists_clean(self):
+        """Explicit empty policy attachment lists evaluate cleanly as compliant."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserName": "clean_user",
+                    "Arn": "arn:aws:iam::123456789012:user/clean_user",
+                    "UserPolicyList": [],
+                    "AttachedManagedPolicies": [],
+                    "GroupList": [],
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert findings == []
+        assert summary.status == ScanStatus.COMPLETE
+        assert summary.errors == []
+
+    def test_explicit_none_inline_policy_list_malformed(self):
+        """Explicit None for UserPolicyList is malformed and tracked as unassessed container."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserName": "null_inline_user",
+                    "Arn": "arn:aws:iam::123456789012:user/null_inline_user",
+                    "UserPolicyList": None,
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert findings == []
+        assert summary.status == ScanStatus.PARTIAL
+        assert any("user:null_inline_user:inline:null_container" in err for err in summary.errors)
+
+    def test_explicit_none_managed_policy_list_malformed(self):
+        """Explicit None for AttachedManagedPolicies is malformed and tracked as unassessed container."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserName": "null_managed_user",
+                    "Arn": "arn:aws:iam::123456789012:user/null_managed_user",
+                    "AttachedManagedPolicies": None,
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert findings == []
+        assert summary.status == ScanStatus.PARTIAL
+        assert any("user:null_managed_user:managed:null_container" in err for err in summary.errors)
+
+    def test_invalid_inline_policy_container_malformed(self):
+        """Non-list container for UserPolicyList is malformed and tracked as unassessed container."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserName": "bad_container_user",
+                    "Arn": "arn:aws:iam::123456789012:user/bad_container_user",
+                    "UserPolicyList": "invalid_string_container",
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert findings == []
+        assert summary.status == ScanStatus.PARTIAL
+        assert any("user:bad_container_user:inline:invalid_container" in err for err in summary.errors)
+
+    def test_invalid_managed_policy_container_malformed(self):
+        """Non-list container for AttachedManagedPolicies is malformed and tracked as unassessed container."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserName": "bad_container_user",
+                    "Arn": "arn:aws:iam::123456789012:user/bad_container_user",
+                    "AttachedManagedPolicies": 12345,
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert findings == []
+        assert summary.status == ScanStatus.PARTIAL
+        assert any("user:bad_container_user:managed:invalid_container" in err for err in summary.errors)
+
+    def test_malformed_inline_policy_elements(self):
+        """Non-dict elements or dicts missing valid PolicyName are skipped and tracked."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserName": "bad_elements_user",
+                    "Arn": "arn:aws:iam::123456789012:user/bad_elements_user",
+                    "UserPolicyList": [None, 123, "string_element", {}, {"PolicyName": ""}, {"PolicyName": "   "}],
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert findings == []
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 1
+        err = summary.errors[0]
+        assert "6 policy attachment or identity item(s) could not be fully assessed" in err
+        assert "inline_index_0:malformed_entry" in err
+        assert "inline_index_3:missing_policy_name" in err
+
+    def test_malformed_managed_policy_elements(self):
+        """Non-dict elements or dicts missing PolicyArn and PolicyName are skipped and tracked."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserName": "bad_elements_user",
+                    "Arn": "arn:aws:iam::123456789012:user/bad_elements_user",
+                    "AttachedManagedPolicies": [None, 123, "string_element", {}, {"PolicyArn": "", "PolicyName": ""}],
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert findings == []
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 1
+        err = summary.errors[0]
+        assert "5 policy attachment or identity item(s) could not be fully assessed" in err
+        assert "managed_index_0:malformed_entry" in err
+        assert "managed_index_3:missing_policy_identifier" in err
+
+    def test_valid_and_malformed_inline_attachments_together(self):
+        """Valid direct inline policies generate finding while malformed elements are tracked."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserName": "mixed_inline_user",
+                    "Arn": "arn:aws:iam::123456789012:user/mixed_inline_user",
+                    "UserPolicyList": [{"PolicyName": "ValidInline"}, None],
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert len(findings) == 1
+        assert findings[0].evidence["direct_inline_policies"] == ["ValidInline"]
+        assert summary.status == ScanStatus.PARTIAL
+        assert any("user:mixed_inline_user:inline_index_1:malformed_entry" in err for err in summary.errors)
+
+    def test_valid_and_malformed_managed_attachments_together(self):
+        """Valid direct managed policies generate finding while malformed elements are tracked."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserName": "mixed_managed_user",
+                    "Arn": "arn:aws:iam::123456789012:user/mixed_managed_user",
+                    "AttachedManagedPolicies": [
+                        {"PolicyName": "ValidPolicy", "PolicyArn": "arn:aws:iam::aws:policy/ValidPolicy"},
+                        None,
+                    ],
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert len(findings) == 1
+        assert findings[0].evidence["direct_attached_managed_policies"] == ["arn:aws:iam::aws:policy/ValidPolicy"]
+        assert summary.status == ScanStatus.PARTIAL
+        assert any("user:mixed_managed_user:managed_index_1:malformed_entry" in err for err in summary.errors)
+
+    def test_valid_violating_user_alongside_malformed_user(self):
+        """Valid violating user is flagged even when an adjacent user is malformed."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserName": "valid_violator",
+                    "Arn": "arn:aws:iam::123456789012:user/valid_violator",
+                    "UserPolicyList": [{"PolicyName": "DirectPol"}],
+                },
+                None,
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert len(findings) == 1
+        assert findings[0].resource_id == "arn:aws:iam::123456789012:user/valid_violator"
+        assert summary.status == ScanStatus.PARTIAL
+        assert any("user_index_1:malformed_entry" in err for err in summary.errors)
+
+    def test_multiple_malformed_attachments_single_diagnostic(self):
+        """Multiple malformed attachments across users are aggregated into exactly one diagnostic error."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserName": "user_a",
+                    "Arn": "arn:aws:iam::123456789012:user/user_a",
+                    "UserPolicyList": [None, "str"],
+                },
+                {
+                    "UserName": "user_b",
+                    "Arn": "arn:aws:iam::123456789012:user/user_b",
+                    "AttachedManagedPolicies": [None, 123],
+                },
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert findings == []
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 1
+        assert "4 policy attachment or identity item(s) could not be fully assessed" in summary.errors[0]
+
+    def test_grouplist_missing_or_empty_clean(self):
+        """Missing or empty GroupList produces clean contextual evidence with zero errors."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserName": "direct_user",
+                    "Arn": "arn:aws:iam::123456789012:user/direct_user",
+                    "UserPolicyList": [{"PolicyName": "Pol1"}],
+                    "GroupList": [],
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert len(findings) == 1
+        assert findings[0].evidence["group_memberships"] == []
+        assert "group_data_note" not in findings[0].evidence
+        assert summary.status == ScanStatus.COMPLETE
+        assert summary.errors == []
+
+    def test_grouplist_explicit_none_or_invalid_container_evidence_note(self):
+        """Explicit None or invalid container for GroupList notes evidence limitation without marking scan PARTIAL."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserName": "direct_user",
+                    "Arn": "arn:aws:iam::123456789012:user/direct_user",
+                    "UserPolicyList": [{"PolicyName": "Pol1"}],
+                    "GroupList": None,
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert len(findings) == 1
+        f = findings[0]
+        assert f.evidence["group_memberships"] == []
+        assert f.evidence["group_data_note"] == "Group membership evidence was partially malformed or unavailable."
+        assert "(Note: Group membership data was partially malformed or unavailable)." in f.evidence["assessment"]
+        # Critical invariant: GroupList defect alone does NOT mark scan PARTIAL or append errors
+        assert summary.status == ScanStatus.COMPLETE
+        assert summary.errors == []
+
+    def test_grouplist_mixed_valid_and_malformed_elements(self):
+        """Mixed valid and malformed group elements preserve valid names and note limitation without setting PARTIAL."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+        data = {
+            "users": [
+                {
+                    "UserName": "direct_user",
+                    "Arn": "arn:aws:iam::123456789012:user/direct_user",
+                    "UserPolicyList": [{"PolicyName": "Pol1"}],
+                    "GroupList": ["Developers", None, 123, {"GroupName": "Admins"}],
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=summary)
+        assert len(findings) == 1
+        f = findings[0]
+        assert f.evidence["group_memberships"] == ["Developers", "Admins"]
+        assert f.evidence["group_data_note"] == "Group membership evidence was partially malformed or unavailable."
+        assert "(Note: Group membership data was partially malformed or unavailable)." in f.evidence["assessment"]
+        assert summary.status == ScanStatus.COMPLETE
+        assert summary.errors == []
+
+    def test_diagnostic_deduplication_does_not_cause_false_success(self, monkeypatch):
+        """
+        Exercise the real CLI fallback path (cli.run_scan) evaluating the same malformed
+        IAM-003 payload twice sequentially using the same ExecutionSummary instance.
+
+        Confirms:
+        - Evaluation 1: total_checks=1, failed_checks=1, successful_checks=0, errors=1, status=PARTIAL
+        - Evaluation 2: total_checks=2, failed_checks=2, successful_checks=0, errors=2, status=PARTIAL
+        - Multiple malformed entries on one user produce only 1 failed check per evaluation
+        - Zero phantom successes occur on repeated evaluation
+        """
+        import argparse
+        import cloudsentinel.cli as cli
+        from cloudsentinel.cli import DOMAIN_REGISTRY, IAMCollector, run_scan
+        from cloudsentinel.session import CallerIdentity, SessionManager
+
+        # 1. Multi-malformed input: 1 user containing two distinct malformed policy containers
+        malformed_data = {
+            "users": [
+                {
+                    "UserName": "user_with_multi_malformed_policies",
+                    "Arn": "arn:aws:iam::123456789012:user/user_with_multi_malformed_policies",
+                    "UserPolicyList": None,          # Malformed container 1
+                    "AttachedManagedPolicies": 123,  # Malformed container 2
+                }
+            ]
+        }
+
+        # 2. Mock pre-flight authentication and collector output
+        dummy_identity = CallerIdentity(
+            account_id="123456789012",
+            arn="arn:aws:iam::123456789012:root",
+            user_id="123456789012",
+        )
+        monkeypatch.setattr(SessionManager, "verify_caller_identity", lambda self, *a, **k: dummy_identity)
+        monkeypatch.setattr("cloudsentinel.cli.IAMCollector.collect", lambda self, *a, **k: malformed_data)
+
+        # 3. Configure domain registry with two consecutive IAMUserGroupPermissionsRule evaluations
+        monkeypatch.setitem(
+            DOMAIN_REGISTRY,
+            "iam",
+            (IAMCollector, [IAMUserGroupPermissionsRule, IAMUserGroupPermissionsRule]),
+        )
+
+        # 4. Spy on invoke_rule to verify the summary state immediately after the first evaluation completes
+        shared_summary = None
+        call_count = 0
+        state_after_eval_1 = {}
+
+        original_invoke_rule = cli.invoke_rule
+
+        def spy_invoke_rule(rule, collected_data, summary):
+            nonlocal shared_summary, call_count
+            if shared_summary is None:
+                shared_summary = summary
+            else:
+                # Explicit assertion that both invocations receive the exact same ExecutionSummary instance
+                assert summary is shared_summary
+
+            call_count += 1
+            if call_count == 2:
+                # Evaluation 1 and its CLI fallback accounting have already completed on this summary
+                state_after_eval_1["total_checks"] = summary.total_checks
+                state_after_eval_1["failed_checks"] = summary.failed_checks
+                state_after_eval_1["successful_checks"] = summary.successful_checks
+                state_after_eval_1["status"] = summary.status
+                state_after_eval_1["errors_count"] = len(summary.errors)
+            return original_invoke_rule(rule, collected_data, summary)
+
+        monkeypatch.setattr("cloudsentinel.cli.invoke_rule", spy_invoke_rule)
+
+        # 5. Execute the real CLI orchestration path
+        args = argparse.Namespace(
+            command="scan",
+            domains=["iam"],
+            profile=None,
+            region="us-east-1",
+            output="terminal",
+            report_file=None,
+            fail_on_findings=False,
+            no_color=True,
+        )
+        exit_code = run_scan(args)
+
+        # 6. Assertions for Evaluation 1 (captured immediately prior to Evaluation 2)
+        assert state_after_eval_1["total_checks"] == 1
+        assert state_after_eval_1["failed_checks"] == 1
+        assert state_after_eval_1["successful_checks"] == 0
+        assert state_after_eval_1["status"] == ScanStatus.PARTIAL
+        assert state_after_eval_1["errors_count"] == 1
+
+        # 7. Assertions for Evaluation 2 (captured after run_scan completes on the same summary)
+        assert shared_summary is not None
+        assert shared_summary.total_checks == 2
+        assert shared_summary.failed_checks == 2
+        assert shared_summary.successful_checks == 0   # Invariant: NO phantom success recorded!
+        assert shared_summary.status == ScanStatus.PARTIAL
+        assert len(shared_summary.errors) == 2        # Exactly 1 new diagnostic added per invocation
+        assert exit_code == cli.EXIT_PARTIAL_SCAN
+
+    def test_evaluation_without_execution_summary(self):
+        """Rule evaluates malformed data cleanly without exception when execution_summary is None."""
+        rule = IAMUserGroupPermissionsRule()
+        data = {
+            "users": [
+                {
+                    "UserName": "u1",
+                    "Arn": "arn:aws:iam::123456789012:user/u1",
+                    "UserPolicyList": None,
+                    "AttachedManagedPolicies": "invalid",
+                }
+            ]
+        }
+
+        findings = rule.evaluate(data, execution_summary=None)
+        assert findings == []
+
+    def test_non_dict_collected_data_marks_partial(self):
+        """Non-dict or None collected_data records diagnostic and sets status PARTIAL."""
+        rule = IAMUserGroupPermissionsRule()
+        summary = ExecutionSummary()
+
+        findings = rule.evaluate(None, execution_summary=summary)
+        assert findings == []
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 1
+        assert "IAM-003: Collected data is missing or malformed" in summary.errors[0]
