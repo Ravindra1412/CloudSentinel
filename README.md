@@ -1,5 +1,12 @@
 # CloudSentinel — AWS Cloud Security Posture Analyzer
 
+![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB?style=flat-square&logo=python&logoColor=white)
+![AWS Cloud Security](https://img.shields.io/badge/AWS-Cloud%20Security-232F3E?style=flat-square&logo=amazonaws&logoColor=white)
+![boto3 >=1.34.0](https://img.shields.io/badge/boto3->=1.34.0-FF9900?style=flat-square&logo=amazonaws&logoColor=white)
+![pytest >=8.0.0](https://img.shields.io/badge/pytest->=8.0.0-0A9EDC?style=flat-square&logo=pytest&logoColor=white)
+![Tests: 727 Passing](https://img.shields.io/badge/Tests-727%20Passing-2EA44F?style=flat-square&logo=githubactions&logoColor=white)
+![Security: Read-Only Analysis](https://img.shields.io/badge/Security-Read--Only%20Analysis-6f42c1?style=flat-square&logo=securityscorecard&logoColor=white)
+
 A modular, defensive Cloud Security Posture Management (CSPM) engine engineered in Python and `boto3`. CloudSentinel evaluates AWS cloud environments across Identity and Access Management (IAM), Amazon S3 storage, AWS CloudTrail audit logging, and Amazon VPC networking against industry benchmarks (including the CIS AWS Foundations Benchmark).
 
 CloudSentinel features an advanced multi-layer network exposure correlation engine (`NET-005`) that combines route table Longest-Prefix-Match (LPM) routing, Internet Gateway connectivity, stateful Security Groups, and stateless bidirectional Network ACLs to distinguish potential public compute exposure from isolated perimeter configurations.
