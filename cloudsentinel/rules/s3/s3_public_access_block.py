@@ -17,9 +17,12 @@ Scenarios Evaluated:
     - E2: If bucket incomplete -> Effective: INDETERMINATE, CIS: NON_COMPLIANT (1 MEDIUM finding, scan marked PARTIAL)
 """
 
+from __future__ import annotations
+
 from typing import Any
+
 from cloudsentinel.models.finding import Finding, Severity
-from cloudsentinel.models.summary import ExecutionSummary
+from cloudsentinel.models.summary import ExecutionSummary, ScanStatus
 from cloudsentinel.rules.base import BaseRule
 
 
@@ -68,11 +71,47 @@ class S3PublicAccessBlockRule(BaseRule):
             List of Finding objects for any buckets with effective exposure or bucket-level CIS gaps.
         """
         findings: list[Finding] = []
+        has_indeterminate_limitation = False
+
+        # --- Defensive Parsing: Validate collected_data ---
+        if not isinstance(collected_data, dict):
+            if execution_summary is not None:
+                err_msg = "S3-001: Collected data is missing or malformed (expected dictionary)."
+                if err_msg not in execution_summary.errors:
+                    execution_summary.errors.append(err_msg)
+                execution_summary.status = ScanStatus.PARTIAL
+                execution_summary.total_checks += 1
+                execution_summary.failed_checks += 1
+            return []
+
+        # --- Defensive Parsing: Validate account_level_public_access_block ---
+        account_pab = collected_data.get("account_level_public_access_block")
+        if not isinstance(account_pab, dict):
+            if execution_summary is not None:
+                err_msg = "S3-001: Account-level Public Access Block metadata is missing or malformed."
+                if err_msg not in execution_summary.errors:
+                    execution_summary.errors.append(err_msg)
+                execution_summary.status = ScanStatus.PARTIAL
+                execution_summary.total_checks += 1
+                execution_summary.failed_checks += 1
+            return []
+
+        # --- Defensive Parsing: Validate buckets list ---
+        raw_buckets = collected_data.get("buckets")
+        if not isinstance(raw_buckets, list):
+            if execution_summary is not None:
+                err_msg = "S3-001: Bucket list metadata is missing or malformed."
+                if err_msg not in execution_summary.errors:
+                    execution_summary.errors.append(err_msg)
+                execution_summary.status = ScanStatus.PARTIAL
+                execution_summary.total_checks += 1
+                execution_summary.failed_checks += 1
+            return []
 
         # 1. Inspect Account-Level Public Access Block
-        account_pab = collected_data.get("account_level_public_access_block", {})
         account_status = account_pab.get("status")
-        account_config = account_pab.get("config") or {}
+        raw_account_config = account_pab.get("config")
+        account_config = raw_account_config if isinstance(raw_account_config, dict) else {}
 
         account_all_enabled = (
             account_status == "CONFIGURED"
@@ -80,12 +119,29 @@ class S3PublicAccessBlockRule(BaseRule):
         )
 
         # 2. Evaluate Individual Buckets
-        for bucket in collected_data.get("buckets", []):
+        for bucket in raw_buckets:
+            if not isinstance(bucket, dict):
+                has_indeterminate_limitation = True
+                if execution_summary is not None:
+                    err_msg = "S3-001: Bucket metadata entry is malformed (expected dictionary)."
+                    if err_msg not in execution_summary.errors:
+                        execution_summary.errors.append(err_msg)
+                continue
+
             bucket_name = bucket.get("name", "UNKNOWN_BUCKET")
             resource_arn = bucket.get("arn", f"arn:aws:s3:::{bucket_name}")
-            bucket_pab = bucket.get("public_access_block", {})
+            bucket_pab = bucket.get("public_access_block")
+            if not isinstance(bucket_pab, dict):
+                has_indeterminate_limitation = True
+                if execution_summary is not None:
+                    err_msg = f"S3-001: Public Access Block data for bucket '{bucket_name}' is missing or malformed."
+                    if err_msg not in execution_summary.errors:
+                        execution_summary.errors.append(err_msg)
+                continue
+
             bucket_status = bucket_pab.get("status")
-            bucket_config = bucket_pab.get("config") or {}
+            raw_bucket_config = bucket_pab.get("config")
+            bucket_config = raw_bucket_config if isinstance(raw_bucket_config, dict) else {}
 
             # Distinguish AccessDenied/Error on bucket level from unconfigured
             if bucket_status in ("ACCESS_DENIED", "ERROR"):
@@ -156,13 +212,14 @@ class S3PublicAccessBlockRule(BaseRule):
 
             # --- Scenario E2: Account AccessDenied, bucket incomplete ---
             if account_status == "ACCESS_DENIED":
+                has_indeterminate_limitation = True
                 if execution_summary is not None:
                     failure_msg = (
                         f"S3-001: Account-level Public Access Block query returned AccessDenied for bucket '{bucket_name}'; "
                         "effective protection is INDETERMINATE."
                     )
                     if failure_msg not in execution_summary.errors:
-                        execution_summary.add_failure(failure_msg)
+                        execution_summary.errors.append(failure_msg)
 
                 findings.append(
                     self.build_finding(
@@ -245,5 +302,14 @@ class S3PublicAccessBlockRule(BaseRule):
                     ),
                 )
             )
+
+        # 3. Execution Summary Accounting (Recorded Once for the Entire Rule Execution)
+        if execution_summary is not None:
+            if has_indeterminate_limitation:
+                execution_summary.status = ScanStatus.PARTIAL
+                execution_summary.total_checks += 1
+                execution_summary.failed_checks += 1
+            else:
+                execution_summary.add_success()
 
         return findings

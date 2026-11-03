@@ -6,6 +6,7 @@ and bucket-level CIS compliance, scan completeness reporting, and verified CIS v
 """
 
 import pytest
+from cloudsentinel.cli import EXIT_PARTIAL_SCAN, EXIT_SUCCESS, main
 from cloudsentinel.models.finding import Severity
 from cloudsentinel.models.summary import ExecutionSummary, ScanStatus
 from cloudsentinel.reporters.json_reporter import JsonReporter
@@ -13,6 +14,7 @@ from cloudsentinel.reporters.terminal import TerminalReporter
 from cloudsentinel.rules.s3.s3_default_encryption import S3DefaultEncryptionRule
 from cloudsentinel.rules.s3.s3_public_access_block import S3PublicAccessBlockRule
 from cloudsentinel.rules.s3.s3_secure_transport import S3SecureTransportRule
+from cloudsentinel.session import CallerIdentity, SessionManager
 
 
 class TestS3PublicAccessBlockRule:
@@ -326,6 +328,424 @@ class TestS3PublicAccessBlockRule:
         }
         findings = rule.evaluate(collected_data)
         assert findings == []
+
+    def test_one_fully_protected_bucket_summary_accounting(self):
+        """Single fully protected bucket records exactly 1 check, 1 success, 0 failures, and COMPLETE status."""
+        rule = S3PublicAccessBlockRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "account_level_public_access_block": {
+                "status": "CONFIGURED",
+                "config": {"BlockPublicAcls": True, "IgnorePublicAcls": True, "BlockPublicPolicy": True, "RestrictPublicBuckets": True},
+            },
+            "buckets": [
+                {
+                    "name": "protected-bucket",
+                    "arn": "arn:aws:s3:::protected-bucket",
+                    "public_access_block": {
+                        "status": "CONFIGURED",
+                        "config": {"BlockPublicAcls": True, "IgnorePublicAcls": True, "BlockPublicPolicy": True, "RestrictPublicBuckets": True},
+                    },
+                }
+            ],
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+        assert findings == []
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 1
+        assert summary.failed_checks == 0
+        assert summary.skipped_checks == 0
+        assert summary.status == ScanStatus.COMPLETE
+
+    def test_five_fully_protected_buckets_summary_accounting(self):
+        """Five fully protected buckets record exactly 1 check, 1 success, 0 failures, and COMPLETE status."""
+        rule = S3PublicAccessBlockRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "account_level_public_access_block": {
+                "status": "CONFIGURED",
+                "config": {"BlockPublicAcls": True, "IgnorePublicAcls": True, "BlockPublicPolicy": True, "RestrictPublicBuckets": True},
+            },
+            "buckets": [
+                {
+                    "name": f"protected-bucket-{i}",
+                    "arn": f"arn:aws:s3:::protected-bucket-{i}",
+                    "public_access_block": {
+                        "status": "CONFIGURED",
+                        "config": {"BlockPublicAcls": True, "IgnorePublicAcls": True, "BlockPublicPolicy": True, "RestrictPublicBuckets": True},
+                    },
+                }
+                for i in range(5)
+            ],
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+        assert findings == []
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 1
+        assert summary.failed_checks == 0
+        assert summary.skipped_checks == 0
+        assert summary.status == ScanStatus.COMPLETE
+
+    def test_one_indeterminate_bucket_account_access_denied_summary_accounting(self):
+        """Single indeterminate bucket records exactly 1 check, 0 successes, 1 failure, and PARTIAL status."""
+        rule = S3PublicAccessBlockRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "account_level_public_access_block": {"status": "ACCESS_DENIED", "config": None},
+            "buckets": [
+                {
+                    "name": "indeterminate-bucket-1",
+                    "arn": "arn:aws:s3:::indeterminate-bucket-1",
+                    "public_access_block": {"status": "NOT_CONFIGURED", "config": None},
+                }
+            ],
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+        assert len(findings) == 1
+        assert findings[0].rule_id == "S3-001"
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.failed_checks == 1
+        assert summary.skipped_checks == 0
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 1
+        assert "indeterminate-bucket-1" in summary.errors[0]
+
+    def test_three_indeterminate_buckets_account_access_denied_summary_accounting(self):
+        """Three indeterminate buckets do not inflate counters: exactly 1 check, 1 failure, PARTIAL status."""
+        rule = S3PublicAccessBlockRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "account_level_public_access_block": {"status": "ACCESS_DENIED", "config": None},
+            "buckets": [
+                {
+                    "name": f"indeterminate-bucket-{i}",
+                    "arn": f"arn:aws:s3:::indeterminate-bucket-{i}",
+                    "public_access_block": {"status": "NOT_CONFIGURED", "config": None},
+                }
+                for i in range(3)
+            ],
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+        assert len(findings) == 3
+        assert {f.rule_id for f in findings} == {"S3-001"}
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.failed_checks == 1
+        assert summary.skipped_checks == 0
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 3
+
+    def test_twenty_indeterminate_buckets_account_access_denied_summary_accounting(self):
+        """Twenty indeterminate buckets do not inflate counters: exactly 1 check, 1 failure, PARTIAL status."""
+        rule = S3PublicAccessBlockRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "account_level_public_access_block": {"status": "ACCESS_DENIED", "config": None},
+            "buckets": [
+                {
+                    "name": f"indeterminate-bucket-{i}",
+                    "arn": f"arn:aws:s3:::indeterminate-bucket-{i}",
+                    "public_access_block": {"status": "NOT_CONFIGURED", "config": None},
+                }
+                for i in range(20)
+            ],
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+        assert len(findings) == 20
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.failed_checks == 1
+        assert summary.skipped_checks == 0
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 20
+
+    def test_mixed_protected_and_indeterminate_buckets_summary_accounting(self):
+        """Mixed protected (Scenario E1) and indeterminate (Scenario E2) buckets record exactly 1 failed check."""
+        rule = S3PublicAccessBlockRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "account_level_public_access_block": {"status": "ACCESS_DENIED", "config": None},
+            "buckets": [
+                # 2 fully protected buckets (Scenario E1)
+                {
+                    "name": "protected-bucket-1",
+                    "arn": "arn:aws:s3:::protected-bucket-1",
+                    "public_access_block": {
+                        "status": "CONFIGURED",
+                        "config": {"BlockPublicAcls": True, "IgnorePublicAcls": True, "BlockPublicPolicy": True, "RestrictPublicBuckets": True},
+                    },
+                },
+                {
+                    "name": "protected-bucket-2",
+                    "arn": "arn:aws:s3:::protected-bucket-2",
+                    "public_access_block": {
+                        "status": "CONFIGURED",
+                        "config": {"BlockPublicAcls": True, "IgnorePublicAcls": True, "BlockPublicPolicy": True, "RestrictPublicBuckets": True},
+                    },
+                },
+                # 3 indeterminate buckets (Scenario E2)
+                {
+                    "name": "indeterminate-bucket-1",
+                    "arn": "arn:aws:s3:::indeterminate-bucket-1",
+                    "public_access_block": {"status": "NOT_CONFIGURED", "config": None},
+                },
+                {
+                    "name": "indeterminate-bucket-2",
+                    "arn": "arn:aws:s3:::indeterminate-bucket-2",
+                    "public_access_block": {"status": "NOT_CONFIGURED", "config": None},
+                },
+                {
+                    "name": "indeterminate-bucket-3",
+                    "arn": "arn:aws:s3:::indeterminate-bucket-3",
+                    "public_access_block": {"status": "NOT_CONFIGURED", "config": None},
+                },
+            ],
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+        assert len(findings) == 3
+        assert {f.resource_id for f in findings} == {
+            "arn:aws:s3:::indeterminate-bucket-1",
+            "arn:aws:s3:::indeterminate-bucket-2",
+            "arn:aws:s3:::indeterminate-bucket-3",
+        }
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.failed_checks == 1
+        assert summary.skipped_checks == 0
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 5
+
+    def test_scenario_e1_cli_invocation_successful_check_accounting(self, monkeypatch):
+        """Scenario E1 evaluated through CLI reports 1 check, 1 success, 0 failures, and returns EXIT_SUCCESS."""
+        mock_identity = CallerIdentity(
+            account_id="123456789012",
+            arn="arn:aws:iam::123456789012:user/scanner",
+            user_id="AIDAEXAMPLE",
+        )
+        monkeypatch.setattr(SessionManager, "verify_caller_identity", lambda self, *a, **k: mock_identity)
+
+        clean_e1_data = {
+            "account_level_public_access_block": {"status": "ACCESS_DENIED", "config": None},
+            "buckets": [
+                {
+                    "name": "compliant-bucket-1",
+                    "arn": "arn:aws:s3:::compliant-bucket-1",
+                    "public_access_block": {
+                        "status": "CONFIGURED",
+                        "config": {"BlockPublicAcls": True, "IgnorePublicAcls": True, "BlockPublicPolicy": True, "RestrictPublicBuckets": True},
+                    },
+                    "encryption": {"status": "CONFIGURED", "rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]},
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": ["arn:aws:s3:::compliant-bucket-1", "arn:aws:s3:::compliant-bucket-1/*"],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ]
+                        },
+                    },
+                }
+            ],
+            "errors": [],
+        }
+        monkeypatch.setattr("cloudsentinel.cli.S3Collector.collect", lambda self, account_id=None: clean_e1_data)
+
+        ret = main(["scan", "--domain", "s3", "--output", "json"])
+        assert ret == EXIT_SUCCESS
+
+    def test_scenario_e2_cli_invocation_partial_scan_accounting(self, monkeypatch):
+        """Scenario E2 evaluated through CLI reports exactly 1 failed check, PARTIAL status, and returns EXIT_PARTIAL_SCAN."""
+        mock_identity = CallerIdentity(
+            account_id="123456789012",
+            arn="arn:aws:iam::123456789012:user/scanner",
+            user_id="AIDAEXAMPLE",
+        )
+        monkeypatch.setattr(SessionManager, "verify_caller_identity", lambda self, *a, **k: mock_identity)
+
+        e2_data = {
+            "account_level_public_access_block": {"status": "ACCESS_DENIED", "config": None},
+            "buckets": [
+                {
+                    "name": f"indeterminate-bucket-{i}",
+                    "arn": f"arn:aws:s3:::indeterminate-bucket-{i}",
+                    "public_access_block": {"status": "NOT_CONFIGURED", "config": None},
+                    "encryption": {"status": "CONFIGURED", "rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]},
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [f"arn:aws:s3:::indeterminate-bucket-{i}", f"arn:aws:s3:::indeterminate-bucket-{i}/*"],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ]
+                        },
+                    },
+                }
+                for i in range(3)
+            ],
+            "errors": [],
+        }
+        monkeypatch.setattr("cloudsentinel.cli.S3Collector.collect", lambda self, account_id=None: e2_data)
+
+        ret = main(["scan", "--domain", "s3", "--output", "json"])
+        assert ret == EXIT_PARTIAL_SCAN
+
+    def test_valid_empty_bucket_inventory_summary_accounting(self):
+        """Valid empty bucket inventory records exactly 1 check, 1 success, 0 failures, and COMPLETE status."""
+        rule = S3PublicAccessBlockRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "account_level_public_access_block": {
+                "status": "CONFIGURED",
+                "config": {"BlockPublicAcls": True, "IgnorePublicAcls": True, "BlockPublicPolicy": True, "RestrictPublicBuckets": True},
+            },
+            "buckets": [],
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+        assert findings == []
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 1
+        assert summary.failed_checks == 0
+        assert summary.skipped_checks == 0
+        assert summary.status == ScanStatus.COMPLETE
+
+    def test_malformed_buckets_none_summary_accounting(self):
+        """buckets=None records 1 check, 1 failure, PARTIAL status, and diagnostic without crashing."""
+        rule = S3PublicAccessBlockRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "account_level_public_access_block": {
+                "status": "CONFIGURED",
+                "config": {"BlockPublicAcls": True, "IgnorePublicAcls": True, "BlockPublicPolicy": True, "RestrictPublicBuckets": True},
+            },
+            "buckets": None,
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+        assert findings == []
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.failed_checks == 1
+        assert summary.skipped_checks == 0
+        assert summary.status == ScanStatus.PARTIAL
+        assert any("Bucket list metadata is missing or malformed" in err for err in summary.errors)
+
+    def test_malformed_account_level_pab_none_summary_accounting(self):
+        """account_level_public_access_block=None records 1 check, 1 failure, PARTIAL status, and diagnostic."""
+        rule = S3PublicAccessBlockRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "account_level_public_access_block": None,
+            "buckets": [],
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+        assert findings == []
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.failed_checks == 1
+        assert summary.skipped_checks == 0
+        assert summary.status == ScanStatus.PARTIAL
+        assert any("Account-level Public Access Block metadata is missing or malformed" in err for err in summary.errors)
+
+    def test_malformed_account_level_pab_non_dict_summary_accounting(self):
+        """Non-dictionary account-level PAB data records 1 check, 1 failure, and PARTIAL status."""
+        rule = S3PublicAccessBlockRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "account_level_public_access_block": "invalid_string_instead_of_dict",
+            "buckets": [],
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+        assert findings == []
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.failed_checks == 1
+        assert summary.skipped_checks == 0
+        assert summary.status == ScanStatus.PARTIAL
+        assert any("Account-level Public Access Block metadata is missing or malformed" in err for err in summary.errors)
+
+    def test_malformed_bucket_entries_summary_accounting(self):
+        """Non-dictionary bucket entries are handled safely, recording 1 check, 1 failure, and PARTIAL status."""
+        rule = S3PublicAccessBlockRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "account_level_public_access_block": {
+                "status": "CONFIGURED",
+                "config": {"BlockPublicAcls": True, "IgnorePublicAcls": True, "BlockPublicPolicy": True, "RestrictPublicBuckets": True},
+            },
+            "buckets": [None, "invalid_string", 42],
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+        assert findings == []
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.failed_checks == 1
+        assert summary.skipped_checks == 0
+        assert summary.status == ScanStatus.PARTIAL
+        assert any("Bucket metadata entry is malformed" in err for err in summary.errors)
+
+    def test_malformed_bucket_pab_data_summary_accounting(self):
+        """Bucket PAB data that is None records 1 check, 1 failure, and PARTIAL status."""
+        rule = S3PublicAccessBlockRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "account_level_public_access_block": {
+                "status": "CONFIGURED",
+                "config": {"BlockPublicAcls": True, "IgnorePublicAcls": True, "BlockPublicPolicy": True, "RestrictPublicBuckets": True},
+            },
+            "buckets": [
+                {
+                    "name": "malformed-pab-bucket",
+                    "arn": "arn:aws:s3:::malformed-pab-bucket",
+                    "public_access_block": None,
+                }
+            ],
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+        assert findings == []
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.failed_checks == 1
+        assert summary.skipped_checks == 0
+        assert summary.status == ScanStatus.PARTIAL
+        assert any("Public Access Block data for bucket 'malformed-pab-bucket' is missing or malformed" in err for err in summary.errors)
+
+    def test_findings_alone_do_not_mark_scan_partial(self):
+        """Scenario D evaluation with multiple unprotected findings records 1 check, 1 success, and COMPLETE status."""
+        rule = S3PublicAccessBlockRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "account_level_public_access_block": {"status": "NOT_CONFIGURED", "config": None},
+            "buckets": [
+                {
+                    "name": "unprotected-bucket-1",
+                    "arn": "arn:aws:s3:::unprotected-bucket-1",
+                    "public_access_block": {"status": "NOT_CONFIGURED", "config": None},
+                },
+                {
+                    "name": "unprotected-bucket-2",
+                    "arn": "arn:aws:s3:::unprotected-bucket-2",
+                    "public_access_block": {"status": "NOT_CONFIGURED", "config": None},
+                },
+            ],
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+        assert len(findings) == 2
+        assert {f.rule_id for f in findings} == {"S3-001"}
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 1
+        assert summary.failed_checks == 0
+        assert summary.skipped_checks == 0
+        assert summary.status == ScanStatus.COMPLETE
 
 
 class TestS3DefaultEncryptionRule:
