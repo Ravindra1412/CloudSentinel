@@ -521,3 +521,1543 @@ class TestS3SecureTransportRule:
         }
         findings = rule.evaluate(collected_data)
         assert findings == []
+
+    def test_deny_put_object_only_rejected(self):
+        """Action: s3:PutObject only does not cover read or management requests and is rejected."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "put-only-bucket",
+                    "arn": "arn:aws:s3:::put-only-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:PutObject",
+                                    "Resource": [
+                                        "arn:aws:s3:::put-only-bucket",
+                                        "arn:aws:s3:::put-only-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].rule_id == "S3-003"
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_get_object_only_rejected(self):
+        """Action: s3:GetObject only does not cover write or management requests and is rejected."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "get-only-bucket",
+                    "arn": "arn:aws:s3:::get-only-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:GetObject",
+                                    "Resource": [
+                                        "arn:aws:s3:::get-only-bucket",
+                                        "arn:aws:s3:::get-only-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_both_get_and_put_object_rejected(self):
+        """Action covering only s3:GetObject and s3:PutObject is incomplete and rejected."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "get-put-bucket",
+                    "arn": "arn:aws:s3:::get-put-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": ["s3:GetObject", "s3:PutObject"],
+                                    "Resource": [
+                                        "arn:aws:s3:::get-put-bucket",
+                                        "arn:aws:s3:::get-put-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_unrelated_s3_action_rejected(self):
+        """Unrelated S3 action (e.g. s3:GetBucketLocation) is rejected."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "unrelated-action-bucket",
+                    "arn": "arn:aws:s3:::unrelated-action-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:GetBucketLocation",
+                                    "Resource": [
+                                        "arn:aws:s3:::unrelated-action-bucket",
+                                        "arn:aws:s3:::unrelated-action-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_foreign_bucket_resource_rejected(self):
+        """Resource scoped to a foreign bucket does not protect target bucket objects and is rejected."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "target-bucket",
+                    "arn": "arn:aws:s3:::target-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [
+                                        "arn:aws:s3:::foreign-bucket",
+                                        "arn:aws:s3:::foreign-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_bucket_root_only_resource_rejected(self):
+        """Bucket root ARN without /* does not cover object operations and is rejected."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "root-only-bucket",
+                    "arn": "arn:aws:s3:::root-only-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": "arn:aws:s3:::root-only-bucket",
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_object_arn_alone_rejected(self):
+        """Resource with object ARN alone lacks bucket-level coverage and is rejected."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "object-arn-alone-bucket",
+                    "arn": "arn:aws:s3:::object-arn-alone-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": "arn:aws:s3:::object-arn-alone-bucket/*",
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_restricted_subprefix_resource_rejected(self):
+        """Subprefix resource (e.g. bucket/prefix/*) does not cover all objects and is rejected."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "subprefix-bucket",
+                    "arn": "arn:aws:s3:::subprefix-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [
+                                        "arn:aws:s3:::subprefix-bucket",
+                                        "arn:aws:s3:::subprefix-bucket/restricted/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_both_bucket_and_object_arns_accepted(self):
+        """Resource list containing BOTH exact bucket ARN and object ARN is compliant."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "both-arns-bucket",
+                    "arn": "arn:aws:s3:::both-arns-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [
+                                        "arn:aws:s3:::both-arns-bucket",
+                                        "arn:aws:s3:::both-arns-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert findings == []
+
+    def test_deny_global_wildcard_action_with_both_arns_accepted(self):
+        """Action: '*' with both bucket and object ARNs is compliant."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "global-action-bucket",
+                    "arn": "arn:aws:s3:::global-action-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "*",
+                                    "Resource": [
+                                        "arn:aws:s3:::global-action-bucket",
+                                        "arn:aws:s3:::global-action-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert findings == []
+
+    def test_deny_wildcard_resource_accepted(self):
+        """Resource: '*' covers all bucket and object resources and is accepted."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "wildcard-res-bucket",
+                    "arn": "arn:aws:s3:::wildcard-res-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": "*",
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert findings == []
+
+    def test_deny_restricted_iam_principal_rejected(self):
+        """Restricted IAM principal does not enforce HTTPS for all callers and is rejected."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "restricted-principal-bucket",
+                    "arn": "arn:aws:s3:::restricted-principal-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": {"AWS": "arn:aws:iam::123456789012:root"},
+                                    "Action": "s3:*",
+                                    "Resource": [
+                                        "arn:aws:s3:::restricted-principal-bucket",
+                                        "arn:aws:s3:::restricted-principal-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_wildcard_principal_accepted(self):
+        """Wildcard principal in string and dict/list forms is accepted."""
+        rule = S3SecureTransportRule()
+        for principal in ["*", {"AWS": "*"}, {"AWS": ["*"]}, ["*"]]:
+            collected_data = {
+                "buckets": [
+                    {
+                        "name": "wildcard-principal-bucket",
+                        "arn": "arn:aws:s3:::wildcard-principal-bucket",
+                        "policy": {
+                            "status": "CONFIGURED",
+                            "document": {
+                                "Version": "2012-10-17",
+                                "Statement": [
+                                    {
+                                        "Effect": "Deny",
+                                        "Principal": principal,
+                                        "Action": "s3:*",
+                                        "Resource": [
+                                            "arn:aws:s3:::wildcard-principal-bucket",
+                                            "arn:aws:s3:::wildcard-principal-bucket/*",
+                                        ],
+                                        "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                    }
+                                ],
+                            },
+                        },
+                    }
+                ]
+            }
+            findings = rule.evaluate(collected_data)
+            assert findings == [], f"Failed for principal {principal}"
+
+    def test_deny_source_ip_narrowing_condition_rejected(self):
+        """Deny statement with source IP narrowing allows bypass from other IPs and is rejected."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "ip-restricted-bucket",
+                    "arn": "arn:aws:s3:::ip-restricted-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [
+                                        "arn:aws:s3:::ip-restricted-bucket",
+                                        "arn:aws:s3:::ip-restricted-bucket/*",
+                                    ],
+                                    "Condition": {
+                                        "Bool": {"aws:SecureTransport": "false"},
+                                        "IpAddress": {"aws:SourceIp": "192.0.2.0/24"},
+                                    },
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_additional_condition_operator_or_key_rejected(self):
+        """Additional condition operators or keys within Bool narrow the Deny and are rejected."""
+        rule = S3SecureTransportRule()
+        # Subcase A: Extra key in Bool
+        collected_data_a = {
+            "buckets": [
+                {
+                    "name": "extra-key-bucket",
+                    "arn": "arn:aws:s3:::extra-key-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [
+                                        "arn:aws:s3:::extra-key-bucket",
+                                        "arn:aws:s3:::extra-key-bucket/*",
+                                    ],
+                                    "Condition": {
+                                        "Bool": {
+                                            "aws:SecureTransport": "false",
+                                            "aws:MultiFactorAuthPresent": "true",
+                                        }
+                                    },
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings_a = rule.evaluate(collected_data_a)
+        assert len(findings_a) == 1
+
+        # Subcase B: Extra condition operator
+        collected_data_b = {
+            "buckets": [
+                {
+                    "name": "extra-op-bucket",
+                    "arn": "arn:aws:s3:::extra-op-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [
+                                        "arn:aws:s3:::extra-op-bucket",
+                                        "arn:aws:s3:::extra-op-bucket/*",
+                                    ],
+                                    "Condition": {
+                                        "Bool": {"aws:SecureTransport": "false"},
+                                        "StringEquals": {"s3:x-amz-acl": "bucket-owner-full-control"},
+                                    },
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings_b = rule.evaluate(collected_data_b)
+        assert len(findings_b) == 1
+
+    def test_deny_bool_if_exists_accepted(self):
+        """BoolIfExists operator with false is accepted."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "bool-if-exists-bucket",
+                    "arn": "arn:aws:s3:::bool-if-exists-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [
+                                        "arn:aws:s3:::bool-if-exists-bucket",
+                                        "arn:aws:s3:::bool-if-exists-bucket/*",
+                                    ],
+                                    "Condition": {"BoolIfExists": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert findings == []
+
+    def test_deny_bool_with_boolean_false_accepted(self):
+        """Bool with native Boolean False is accepted."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "bool-native-false-bucket",
+                    "arn": "arn:aws:s3:::bool-native-false-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [
+                                        "arn:aws:s3:::bool-native-false-bucket",
+                                        "arn:aws:s3:::bool-native-false-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": False}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert findings == []
+
+    def test_deny_bool_with_string_false_accepted(self):
+        """Bool with case-insensitive string 'false' is accepted."""
+        rule = S3SecureTransportRule()
+        for false_str in ["false", "False", "FALSE"]:
+            collected_data = {
+                "buckets": [
+                    {
+                        "name": "string-false-bucket",
+                        "arn": "arn:aws:s3:::string-false-bucket",
+                        "policy": {
+                            "status": "CONFIGURED",
+                            "document": {
+                                "Version": "2012-10-17",
+                                "Statement": [
+                                    {
+                                        "Effect": "Deny",
+                                        "Principal": "*",
+                                        "Action": "s3:*",
+                                        "Resource": [
+                                            "arn:aws:s3:::string-false-bucket",
+                                            "arn:aws:s3:::string-false-bucket/*",
+                                        ],
+                                        "Condition": {"Bool": {"aws:SecureTransport": false_str}},
+                                    }
+                                ],
+                            },
+                        },
+                    }
+                ]
+            }
+            findings = rule.evaluate(collected_data)
+            assert findings == [], f"Failed for string: {false_str}"
+
+    def test_deny_secure_transport_true_rejected(self):
+        """aws:SecureTransport set to true/True is rejected."""
+        rule = S3SecureTransportRule()
+        for true_val in [True, "true", "True", "TRUE"]:
+            collected_data = {
+                "buckets": [
+                    {
+                        "name": "true-val-bucket",
+                        "arn": "arn:aws:s3:::true-val-bucket",
+                        "policy": {
+                            "status": "CONFIGURED",
+                            "document": {
+                                "Version": "2012-10-17",
+                                "Statement": [
+                                    {
+                                        "Effect": "Deny",
+                                        "Principal": "*",
+                                        "Action": "s3:*",
+                                        "Resource": [
+                                            "arn:aws:s3:::true-val-bucket",
+                                            "arn:aws:s3:::true-val-bucket/*",
+                                        ],
+                                        "Condition": {"Bool": {"aws:SecureTransport": true_val}},
+                                    }
+                                ],
+                            },
+                        },
+                    }
+                ]
+            }
+            findings = rule.evaluate(collected_data)
+            assert len(findings) == 1, f"Failed to reject true value: {true_val}"
+
+    def test_multiple_statements_one_incomplete_and_one_complete_accepted(self):
+        """Multiple statements where one is complete and one is incomplete are accepted."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "multi-stmt-compliant-bucket",
+                    "arn": "arn:aws:s3:::multi-stmt-compliant-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:GetObject",
+                                    "Resource": [
+                                        "arn:aws:s3:::multi-stmt-compliant-bucket",
+                                        "arn:aws:s3:::multi-stmt-compliant-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                },
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [
+                                        "arn:aws:s3:::multi-stmt-compliant-bucket",
+                                        "arn:aws:s3:::multi-stmt-compliant-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                },
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert findings == []
+
+    def test_multiple_incomplete_statements_do_not_combine(self):
+        """Separate incomplete statements must not combine into compliance."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "multi-incomplete-bucket",
+                    "arn": "arn:aws:s3:::multi-incomplete-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:GetObject",
+                                    "Resource": [
+                                        "arn:aws:s3:::multi-incomplete-bucket",
+                                        "arn:aws:s3:::multi-incomplete-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                },
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:PutObject",
+                                    "Resource": [
+                                        "arn:aws:s3:::multi-incomplete-bucket",
+                                        "arn:aws:s3:::multi-incomplete-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                },
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_document_none_no_crash_generates_finding(self):
+        """document=None with status CONFIGURED does not crash and emits finding."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "none-doc-bucket",
+                    "arn": "arn:aws:s3:::none-doc-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": None,
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_missing_or_malformed_statement_no_crash(self):
+        """Missing or malformed Statement structures do not crash and handle single dict safely."""
+        rule = S3SecureTransportRule()
+
+        # Subcase A: Missing Statement key
+        data_a = {
+            "buckets": [
+                {
+                    "name": "no-stmt-bucket",
+                    "arn": "arn:aws:s3:::no-stmt-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {"Version": "2012-10-17"},
+                    },
+                }
+            ]
+        }
+        assert len(rule.evaluate(data_a)) == 1
+
+        # Subcase B: Statement is invalid non-list/non-dict type
+        data_b = {
+            "buckets": [
+                {
+                    "name": "invalid-stmt-bucket",
+                    "arn": "arn:aws:s3:::invalid-stmt-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {"Statement": "invalid_string"},
+                    },
+                }
+            ]
+        }
+        assert len(rule.evaluate(data_b)) == 1
+
+        # Subcase C: Statement list with non-dict elements
+        data_c = {
+            "buckets": [
+                {
+                    "name": "non-dict-elements-bucket",
+                    "arn": "arn:aws:s3:::non-dict-elements-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {"Statement": [None, 42, "string"]},
+                    },
+                }
+            ]
+        }
+        assert len(rule.evaluate(data_c)) == 1
+
+        # Subcase D: Statement is a single dict (valid JSON IAM format) and fully compliant
+        data_d = {
+            "buckets": [
+                {
+                    "name": "single-dict-stmt-bucket",
+                    "arn": "arn:aws:s3:::single-dict-stmt-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": {
+                                "Effect": "Deny",
+                                "Principal": "*",
+                                "Action": "s3:*",
+                                "Resource": [
+                                    "arn:aws:s3:::single-dict-stmt-bucket",
+                                    "arn:aws:s3:::single-dict-stmt-bucket/*",
+                                ],
+                                "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                            },
+                        },
+                    },
+                }
+            ]
+        }
+        assert rule.evaluate(data_d) == []
+
+    def test_policy_access_denied_updates_execution_summary_partial(self):
+        """ACCESS_DENIED policy retrieval marks PARTIAL status, failed_checks=1, and emits 0 findings."""
+        rule = S3SecureTransportRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "access-denied-bucket",
+                    "arn": "arn:aws:s3:::access-denied-bucket",
+                    "policy": {"status": "ACCESS_DENIED", "document": None},
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+
+        assert findings == []
+        assert summary.status == ScanStatus.PARTIAL
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.failed_checks == 1
+        assert summary.skipped_checks == 0
+        assert any("ACCESS_DENIED" in err for err in summary.errors)
+
+    def test_policy_error_updates_execution_summary_partial(self):
+        """ERROR policy retrieval marks PARTIAL status, failed_checks=1, and emits 0 findings."""
+        rule = S3SecureTransportRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "error-policy-bucket",
+                    "arn": "arn:aws:s3:::error-policy-bucket",
+                    "policy": {"status": "ERROR", "document": None},
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+
+        assert findings == []
+        assert summary.status == ScanStatus.PARTIAL
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.failed_checks == 1
+        assert summary.skipped_checks == 0
+        assert any("ERROR" in err for err in summary.errors)
+
+    def test_completed_noncompliant_evaluation_status_complete(self):
+        """Completed evaluation with noncompliant findings retains COMPLETE status and successful_checks=1."""
+        rule = S3SecureTransportRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "noncompliant-bucket",
+                    "arn": "arn:aws:s3:::noncompliant-bucket",
+                    "policy": {"status": "NOT_CONFIGURED", "document": None},
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+
+        assert len(findings) == 1
+        assert findings[0].rule_id == "S3-003"
+        assert summary.status == ScanStatus.COMPLETE
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 1
+        assert summary.failed_checks == 0
+        assert summary.skipped_checks == 0
+        assert summary.errors == []
+
+    def test_multiple_buckets_no_duplicate_counter_increments(self):
+        """Multiple buckets evaluated in a single rule execution do not inflate check counters."""
+        rule = S3SecureTransportRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "buckets": [
+                # Bucket 1: Compliant
+                {
+                    "name": "bucket-one-compliant",
+                    "arn": "arn:aws:s3:::bucket-one-compliant",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [
+                                        "arn:aws:s3:::bucket-one-compliant",
+                                        "arn:aws:s3:::bucket-one-compliant/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ]
+                        },
+                    },
+                },
+                # Bucket 2: Missing policy
+                {
+                    "name": "bucket-two-missing",
+                    "arn": "arn:aws:s3:::bucket-two-missing",
+                    "policy": {"status": "NOT_CONFIGURED", "document": None},
+                },
+                # Bucket 3: Allow-only policy
+                {
+                    "name": "bucket-three-allow-only",
+                    "arn": "arn:aws:s3:::bucket-three-allow-only",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Statement": [
+                                {
+                                    "Effect": "Allow",
+                                    "Principal": "*",
+                                    "Action": "s3:GetObject",
+                                    "Resource": "arn:aws:s3:::bucket-three-allow-only/*",
+                                }
+                            ]
+                        },
+                    },
+                },
+            ]
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+
+        assert len(findings) == 2
+        assert {f.resource_id for f in findings} == {
+            "arn:aws:s3:::bucket-two-missing",
+            "arn:aws:s3:::bucket-three-allow-only",
+        }
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 1
+        assert summary.failed_checks == 0
+        assert summary.skipped_checks == 0
+        assert summary.status == ScanStatus.COMPLETE
+        assert summary.errors == []
+
+    def test_multiple_buckets_with_operational_error_updates_summary_cleanly(self):
+        """Multiple buckets where one encountered ACCESS_DENIED records PARTIAL scan status without inflating counters."""
+        rule = S3SecureTransportRule()
+        summary = ExecutionSummary()
+        collected_data = {
+            "buckets": [
+                # Bucket 1: Compliant
+                {
+                    "name": "bucket-one-compliant",
+                    "arn": "arn:aws:s3:::bucket-one-compliant",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [
+                                        "arn:aws:s3:::bucket-one-compliant",
+                                        "arn:aws:s3:::bucket-one-compliant/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ]
+                        },
+                    },
+                },
+                # Bucket 2: Access denied
+                {
+                    "name": "bucket-two-denied",
+                    "arn": "arn:aws:s3:::bucket-two-denied",
+                    "policy": {"status": "ACCESS_DENIED", "document": None},
+                },
+            ]
+        }
+        findings = rule.evaluate(collected_data, execution_summary=summary)
+
+        assert findings == []
+        assert summary.status == ScanStatus.PARTIAL
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.failed_checks == 1
+        assert summary.skipped_checks == 0
+        assert len(summary.errors) == 1
+        assert "bucket-two-denied" in summary.errors[0]
+
+    def test_deny_action_malformed_with_none_rejected(self):
+        """Action list containing None alongside a wildcard is rejected as malformed."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "action-none-bucket",
+                    "arn": "arn:aws:s3:::action-none-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": ["s3:*", None],
+                                    "Resource": [
+                                        "arn:aws:s3:::action-none-bucket",
+                                        "arn:aws:s3:::action-none-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_action_malformed_with_integer_rejected(self):
+        """Action list containing an integer alongside a wildcard is rejected as malformed."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "action-int-bucket",
+                    "arn": "arn:aws:s3:::action-int-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": ["s3:*", 123],
+                                    "Resource": [
+                                        "arn:aws:s3:::action-int-bucket",
+                                        "arn:aws:s3:::action-int-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_action_malformed_with_dict_rejected(self):
+        """Action list containing a dict alongside a wildcard is rejected as malformed."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "action-dict-bucket",
+                    "arn": "arn:aws:s3:::action-dict-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": ["s3:*", {}],
+                                    "Resource": [
+                                        "arn:aws:s3:::action-dict-bucket",
+                                        "arn:aws:s3:::action-dict-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_action_malformed_wildcard_with_none_rejected(self):
+        """Action list containing '*' and None is rejected as malformed."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "action-wildcard-none-bucket",
+                    "arn": "arn:aws:s3:::action-wildcard-none-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": ["*", None],
+                                    "Resource": [
+                                        "arn:aws:s3:::action-wildcard-none-bucket",
+                                        "arn:aws:s3:::action-wildcard-none-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_action_malformed_whitespace_element_rejected(self):
+        """Action list containing whitespace-only string element is rejected."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "action-whitespace-bucket",
+                    "arn": "arn:aws:s3:::action-whitespace-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": ["s3:*", " "],
+                                    "Resource": [
+                                        "arn:aws:s3:::action-whitespace-bucket",
+                                        "arn:aws:s3:::action-whitespace-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_action_empty_list_rejected(self):
+        """Empty Action list is rejected."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "action-empty-list-bucket",
+                    "arn": "arn:aws:s3:::action-empty-list-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": [],
+                                    "Resource": [
+                                        "arn:aws:s3:::action-empty-list-bucket",
+                                        "arn:aws:s3:::action-empty-list-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_action_empty_or_whitespace_string_rejected(self):
+        """Empty or whitespace-only Action strings are rejected."""
+        rule = S3SecureTransportRule()
+        for empty_action in ["", "   "]:
+            collected_data = {
+                "buckets": [
+                    {
+                        "name": "action-empty-str-bucket",
+                        "arn": "arn:aws:s3:::action-empty-str-bucket",
+                        "policy": {
+                            "status": "CONFIGURED",
+                            "document": {
+                                "Version": "2012-10-17",
+                                "Statement": [
+                                    {
+                                        "Effect": "Deny",
+                                        "Principal": "*",
+                                        "Action": empty_action,
+                                        "Resource": [
+                                            "arn:aws:s3:::action-empty-str-bucket",
+                                            "arn:aws:s3:::action-empty-str-bucket/*",
+                                        ],
+                                        "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                    }
+                                ],
+                            },
+                        },
+                    }
+                ]
+            }
+            findings = rule.evaluate(collected_data)
+            assert len(findings) == 1
+            assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_action_valid_list_with_wildcard_and_specific_action_accepted(self):
+        """Action list containing wildcard 's3:*' alongside specific actions is compliant."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "action-valid-multi-bucket",
+                    "arn": "arn:aws:s3:::action-valid-multi-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": ["s3:*", "s3:GetObject"],
+                                    "Resource": [
+                                        "arn:aws:s3:::action-valid-multi-bucket",
+                                        "arn:aws:s3:::action-valid-multi-bucket/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert findings == []
+
+    def test_deny_resource_malformed_with_none_rejected(self):
+        """Resource list containing None alongside valid bucket ARNs is rejected as malformed."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "res-none-bucket",
+                    "arn": "arn:aws:s3:::res-none-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [
+                                        "arn:aws:s3:::res-none-bucket",
+                                        "arn:aws:s3:::res-none-bucket/*",
+                                        None,
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_resource_malformed_with_integer_rejected(self):
+        """Resource list containing an integer alongside valid bucket ARNs is rejected as malformed."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "res-int-bucket",
+                    "arn": "arn:aws:s3:::res-int-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [
+                                        "arn:aws:s3:::res-int-bucket",
+                                        "arn:aws:s3:::res-int-bucket/*",
+                                        123,
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_resource_malformed_with_dict_rejected(self):
+        """Resource list containing a dict alongside valid bucket ARNs is rejected as malformed."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "res-dict-bucket",
+                    "arn": "arn:aws:s3:::res-dict-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [
+                                        "arn:aws:s3:::res-dict-bucket",
+                                        "arn:aws:s3:::res-dict-bucket/*",
+                                        {},
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_resource_malformed_wildcard_with_none_rejected(self):
+        """Resource list containing wildcard '*' and None is rejected as malformed."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "res-wildcard-none-bucket",
+                    "arn": "arn:aws:s3:::res-wildcard-none-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": ["*", None],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_resource_malformed_whitespace_element_rejected(self):
+        """Resource list containing whitespace-only string element is rejected."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "res-whitespace-bucket",
+                    "arn": "arn:aws:s3:::res-whitespace-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": ["arn:aws:s3:::res-whitespace-bucket", " "],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_resource_empty_list_rejected(self):
+        """Empty Resource list is rejected."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "res-empty-list-bucket",
+                    "arn": "arn:aws:s3:::res-empty-list-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert len(findings) == 1
+        assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_resource_empty_or_whitespace_string_rejected(self):
+        """Empty or whitespace-only Resource strings are rejected."""
+        rule = S3SecureTransportRule()
+        for empty_res in ["", "   "]:
+            collected_data = {
+                "buckets": [
+                    {
+                        "name": "res-empty-str-bucket",
+                        "arn": "arn:aws:s3:::res-empty-str-bucket",
+                        "policy": {
+                            "status": "CONFIGURED",
+                            "document": {
+                                "Version": "2012-10-17",
+                                "Statement": [
+                                    {
+                                        "Effect": "Deny",
+                                        "Principal": "*",
+                                        "Action": "s3:*",
+                                        "Resource": empty_res,
+                                        "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                    }
+                                ],
+                            },
+                        },
+                    }
+                ]
+            }
+            findings = rule.evaluate(collected_data)
+            assert len(findings) == 1
+            assert findings[0].evidence["enforces_secure_transport_in_policy"] is False
+
+    def test_deny_resource_valid_list_with_both_arns_and_extra_accepted(self):
+        """Resource list containing both bucket and object ARNs plus an extra ARN is compliant."""
+        rule = S3SecureTransportRule()
+        collected_data = {
+            "buckets": [
+                {
+                    "name": "res-valid-multi-bucket",
+                    "arn": "arn:aws:s3:::res-valid-multi-bucket",
+                    "policy": {
+                        "status": "CONFIGURED",
+                        "document": {
+                            "Version": "2012-10-17",
+                            "Statement": [
+                                {
+                                    "Effect": "Deny",
+                                    "Principal": "*",
+                                    "Action": "s3:*",
+                                    "Resource": [
+                                        "arn:aws:s3:::res-valid-multi-bucket",
+                                        "arn:aws:s3:::res-valid-multi-bucket/*",
+                                        "arn:aws:s3:::res-valid-multi-bucket/extra/*",
+                                    ],
+                                    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        }
+        findings = rule.evaluate(collected_data)
+        assert findings == []
