@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Any
 
 from cloudsentinel.models.finding import Finding, Severity
-from cloudsentinel.models.summary import ExecutionSummary
+from cloudsentinel.models.summary import ExecutionSummary, ScanStatus
 from cloudsentinel.rules.base import BaseRule
 from cloudsentinel.rules.network.common import validate_security_groups_evidence
 
@@ -106,21 +106,80 @@ class NetworkSensitivePortsRule(BaseRule):
         if not is_valid:
             return []
 
-        for sg in security_groups:
-            sg_id = sg.get("group_id", "Unknown")
-            sg_name = sg.get("group_name", "Unknown")
-            vpc_id = sg.get("vpc_id", "Unknown")
-            inbound_rules = sg.get("inbound_rules") or []
+        unassessed_items: list[str] = []
+
+        cat_status = collected_data.get("category_status", {}).get("security_groups")
+        if cat_status == "PARTIAL":
+            unassessed_items.append("category:security_groups:partial_collection")
+
+        for idx, sg in enumerate(security_groups):
+            if not isinstance(sg, dict):
+                unassessed_items.append(f"security_group:index_{idx}:non_dict_entry")
+                continue
+
+            sg_id = str(sg.get("group_id") or "Unknown")
+            sg_name = str(sg.get("group_name") or "Unknown")
+            vpc_id = str(sg.get("vpc_id") or "Unknown")
+
+            if not sg.get("group_id"):
+                unassessed_items.append(f"security_group:index_{idx}:missing_group_id")
+
+            raw_rules = sg.get("inbound_rules")
+            if raw_rules is None:
+                if "inbound_rules" not in sg:
+                    inbound_rules: list[Any] = []
+                else:
+                    unassessed_items.append(f"security_group:{sg_id}:rules_null_container")
+                    continue
+            elif isinstance(raw_rules, list):
+                inbound_rules = raw_rules
+            else:
+                unassessed_items.append(f"security_group:{sg_id}:rules_not_list")
+                continue
 
             exposed_ports: dict[tuple[int, str], dict[str, Any]] = {}
             max_severity = Severity.MEDIUM
 
-            for rule in inbound_rules:
+            for r_idx, rule in enumerate(inbound_rules):
+                if not isinstance(rule, dict):
+                    unassessed_items.append(f"security_group:{sg_id}:rule_index_{r_idx}:non_dict_entry")
+                    continue
+
                 protocol = rule.get("protocol")
                 from_port = rule.get("from_port")
                 to_port = rule.get("to_port")
-                ipv4_cidrs = rule.get("ipv4_cidrs") or []
-                ipv6_cidrs = rule.get("ipv6_cidrs") or []
+
+                raw_v4 = rule.get("ipv4_cidrs")
+                if raw_v4 is None:
+                    if "ipv4_cidrs" in rule:
+                        unassessed_items.append(f"security_group:{sg_id}:rule_index_{r_idx}:ipv4_cidrs_null")
+                    ipv4_cidrs: list[str] = []
+                elif isinstance(raw_v4, list):
+                    ipv4_cidrs = []
+                    for c in raw_v4:
+                        if isinstance(c, str):
+                            ipv4_cidrs.append(c)
+                        else:
+                            unassessed_items.append(f"security_group:{sg_id}:rule_index_{r_idx}:cidr_invalid_element")
+                else:
+                    unassessed_items.append(f"security_group:{sg_id}:rule_index_{r_idx}:ipv4_cidrs_not_list")
+                    ipv4_cidrs = []
+
+                raw_v6 = rule.get("ipv6_cidrs")
+                if raw_v6 is None:
+                    if "ipv6_cidrs" in rule:
+                        unassessed_items.append(f"security_group:{sg_id}:rule_index_{r_idx}:ipv6_cidrs_null")
+                    ipv6_cidrs: list[str] = []
+                elif isinstance(raw_v6, list):
+                    ipv6_cidrs = []
+                    for c in raw_v6:
+                        if isinstance(c, str):
+                            ipv6_cidrs.append(c)
+                        else:
+                            unassessed_items.append(f"security_group:{sg_id}:rule_index_{r_idx}:cidr_invalid_element")
+                else:
+                    unassessed_items.append(f"security_group:{sg_id}:rule_index_{r_idx}:ipv6_cidrs_not_list")
+                    ipv6_cidrs = []
 
                 # Canonicalize protocol defensively
                 proto_str = str(protocol).lower().strip() if protocol is not None else "-1"
@@ -150,6 +209,13 @@ class NetworkSensitivePortsRule(BaseRule):
                 if not public_sources:
                     continue
 
+                try:
+                    fp = int(from_port) if from_port is not None else None
+                    tp = int(to_port) if to_port is not None else None
+                except (ValueError, TypeError):
+                    fp = None
+                    tp = None
+
                 # Evaluate against sensitive registry
                 for port, (service_name, supported_protos, port_sev) in SENSITIVE_PORT_REGISTRY.items():
                     # Rule protocol must match one of the service's supported transport protocols
@@ -157,9 +223,9 @@ class NetworkSensitivePortsRule(BaseRule):
                         continue
 
                     # Port matching: range overlap check
-                    if from_port is None or to_port is None:
+                    if fp is None or tp is None:
                         continue
-                    if not (from_port <= port <= to_port):
+                    if not (fp <= port <= tp):
                         continue
 
                     observed_proto = rule_proto
@@ -212,7 +278,13 @@ class NetworkSensitivePortsRule(BaseRule):
                     )
                 )
 
-        if execution_summary is not None:
-            execution_summary.add_success()
+        if unassessed_items and execution_summary is not None:
+            execution_summary.status = ScanStatus.PARTIAL
+            diag_msg = (
+                f"{self.rule_id}: {len(unassessed_items)} item(s) could not be fully assessed "
+                f"(incomplete category, malformed structure, or unresolvable reference): "
+                f"{', '.join(unassessed_items[:5])}"
+            )
+            execution_summary.errors.append(diag_msg)
 
         return findings

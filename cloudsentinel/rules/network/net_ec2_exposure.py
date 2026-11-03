@@ -299,27 +299,75 @@ class NetworkEC2ExposureRule(BaseRule):
         if not is_valid:
             return []
 
-        instances = resources.get("instances", [])
-        subnets = resources.get("subnets", [])
-        route_tables = resources.get("route_tables", [])
-        internet_gateways = resources.get("internet_gateways", [])
-        security_groups = resources.get("security_groups", [])
-        network_acls = resources.get("network_acls", [])
-        vpcs = resources.get("vpcs", [])
+        unassessed_items: list[str] = []
+
+        required_categories = [
+            "instances",
+            "subnets",
+            "route_tables",
+            "internet_gateways",
+            "security_groups",
+            "network_acls",
+            "vpcs",
+        ]
+        cat_status = collected_data.get("category_status") or {}
+        for cat in required_categories:
+            if cat_status.get(cat) == "PARTIAL":
+                unassessed_items.append(f"category:{cat}:partial_collection")
 
         # Build index maps for fast and safe reference resolution
-        subnets_map = {str(s.get("subnet_id")): s for s in subnets if s.get("subnet_id")}
-        nacls_map = {str(n.get("nacl_id")): n for n in network_acls if n.get("nacl_id")}
-        sgs_map = {str(g.get("group_id")): g for g in security_groups if g.get("group_id")}
-        vpcs_map = {str(v.get("vpc_id")): v for v in vpcs if v.get("vpc_id")}
+        subnets_map: dict[str, dict[str, Any]] = {}
+        for i, s in enumerate(resources.get("subnets", [])):
+            if isinstance(s, dict) and s.get("subnet_id"):
+                subnets_map[str(s["subnet_id"])] = s
+            else:
+                unassessed_items.append(f"subnets:index_{i}:malformed_entry")
 
-        for inst in instances:
+        nacls_map: dict[str, dict[str, Any]] = {}
+        for i, n in enumerate(resources.get("network_acls", [])):
+            if isinstance(n, dict) and n.get("nacl_id"):
+                nacls_map[str(n["nacl_id"])] = n
+            else:
+                unassessed_items.append(f"network_acls:index_{i}:malformed_entry")
+
+        sgs_map: dict[str, dict[str, Any]] = {}
+        for i, g in enumerate(resources.get("security_groups", [])):
+            if isinstance(g, dict) and g.get("group_id"):
+                sgs_map[str(g["group_id"])] = g
+            else:
+                unassessed_items.append(f"security_groups:index_{i}:malformed_entry")
+
+        vpcs_map: dict[str, dict[str, Any]] = {}
+        for i, v in enumerate(resources.get("vpcs", [])):
+            if isinstance(v, dict) and v.get("vpc_id"):
+                vpcs_map[str(v["vpc_id"])] = v
+            else:
+                unassessed_items.append(f"vpcs:index_{i}:malformed_entry")
+
+        route_tables: list[dict[str, Any]] = []
+        for i, r in enumerate(resources.get("route_tables", [])):
+            if isinstance(r, dict) and r.get("route_table_id"):
+                route_tables.append(r)
+                raw_routes = r.get("routes")
+                if raw_routes is not None and not isinstance(raw_routes, list):
+                    unassessed_items.append(f"route_table:{r.get('route_table_id')}:routes_not_list")
+                elif isinstance(raw_routes, list):
+                    for r_idx, r_entry in enumerate(raw_routes):
+                        if not isinstance(r_entry, dict):
+                            unassessed_items.append(f"route_table:{r.get('route_table_id')}:route_{r_idx}:not_dict")
+            else:
+                unassessed_items.append(f"route_tables:index_{i}:malformed_entry")
+
+        internet_gateways: list[dict[str, Any]] = []
+        for i, igw in enumerate(resources.get("internet_gateways", [])):
+            if isinstance(igw, dict) and igw.get("igw_id"):
+                internet_gateways.append(igw)
+            else:
+                unassessed_items.append(f"internet_gateways:index_{i}:malformed_entry")
+
+        for inst_idx, inst in enumerate(resources.get("instances", [])):
             if not isinstance(inst, dict) or not inst.get("instance_id"):
-                if execution_summary is not None:
-                    execution_summary.status = ScanStatus.PARTIAL
-                    err_msg = f"{self.rule_id}: Encountered malformed instance entry: {inst}"
-                    if err_msg not in execution_summary.errors:
-                        execution_summary.errors.append(err_msg)
+                unassessed_items.append(f"instances:index_{inst_idx}:Encountered malformed instance entry")
                 continue
 
             inst_id = str(inst.get("instance_id"))
@@ -334,19 +382,23 @@ class NetworkEC2ExposureRule(BaseRule):
             vpc_v4_cidrs = [vpc_record.get("cidr_block")] if vpc_record.get("cidr_block") else []
             vpc_v6_cidrs = list(vpc_record.get("ipv6_cidr_blocks") or [])
 
-            enis = inst.get("network_interfaces") or []
-            if not isinstance(enis, list) or not enis:
+            raw_enis = inst.get("network_interfaces")
+            if raw_enis is None:
+                enis: list[Any] = []
+            elif isinstance(raw_enis, list):
+                enis = raw_enis
+            else:
+                unassessed_items.append(f"instance:{inst_id}:network_interfaces_not_list")
+                continue
+
+            if not enis:
                 continue
 
             # Evaluate each Network Interface (ENI) strictly independently
             seen_enis: set[str] = set()
-            for eni in enis:
+            for e_idx, eni in enumerate(enis):
                 if not isinstance(eni, dict):
-                    if execution_summary is not None:
-                        execution_summary.status = ScanStatus.PARTIAL
-                        err_msg = f"{self.rule_id}: Encountered malformed ENI in instance '{inst_id}'"
-                        if err_msg not in execution_summary.errors:
-                            execution_summary.errors.append(err_msg)
+                    unassessed_items.append(f"instance:{inst_id}:eni_index_{e_idx}:malformed_entry")
                     continue
 
                 eni_id = str(eni.get("eni_id") or "unknown")
@@ -365,14 +417,7 @@ class NetworkEC2ExposureRule(BaseRule):
                 # Subnet Resolution
                 subnet_id = str(eni.get("subnet_id") or "")
                 if not subnet_id or subnet_id not in subnets_map:
-                    if execution_summary is not None:
-                        execution_summary.status = ScanStatus.PARTIAL
-                        err_msg = (
-                            f"{self.rule_id}: Instance '{inst_id}' ENI '{eni_id}' references "
-                            f"missing or uncollected subnet '{subnet_id}'."
-                        )
-                        if err_msg not in execution_summary.errors:
-                            execution_summary.errors.append(err_msg)
+                    unassessed_items.append(f"instance:{inst_id}:eni:{eni_id}:missing or uncollected subnet:{subnet_id}")
                     continue
 
                 subnet = subnets_map[subnet_id]
@@ -380,34 +425,20 @@ class NetworkEC2ExposureRule(BaseRule):
                 # Route Table Resolution
                 rt = resolve_subnet_route_table(subnet_id, vpc_id, route_tables)
                 if rt is None:
-                    if execution_summary is not None:
-                        execution_summary.status = ScanStatus.PARTIAL
-                        err_msg = (
-                            f"{self.rule_id}: Unable to resolve route table for subnet '{subnet_id}' "
-                            f"in VPC '{vpc_id}' (Instance '{inst_id}')."
-                        )
-                        if err_msg not in execution_summary.errors:
-                            execution_summary.errors.append(err_msg)
+                    unassessed_items.append(f"instance:{inst_id}:eni:{eni_id}:Unable to resolve route table for subnet:{subnet_id}")
                     continue
 
                 # Network ACL Resolution
                 nacl_id = subnet.get("network_acl_id")
                 if not nacl_id:
                     # Fallback to VPC default NACL if unassigned
-                    for n in network_acls:
+                    for n in nacls_map.values():
                         if n.get("vpc_id") == vpc_id and n.get("is_default"):
                             nacl_id = n.get("nacl_id")
                             break
 
                 if not nacl_id or nacl_id not in nacls_map:
-                    if execution_summary is not None:
-                        execution_summary.status = ScanStatus.PARTIAL
-                        err_msg = (
-                            f"{self.rule_id}: Subnet '{subnet_id}' references missing or "
-                            f"uncollected Network ACL '{nacl_id}' (Instance '{inst_id}')."
-                        )
-                        if err_msg not in execution_summary.errors:
-                            execution_summary.errors.append(err_msg)
+                    unassessed_items.append(f"instance:{inst_id}:eni:{eni_id}:missing or uncollected Network ACL:{nacl_id}")
                     continue
 
                 nacl = nacls_map[nacl_id]
@@ -426,14 +457,7 @@ class NetworkEC2ExposureRule(BaseRule):
                         missing_sgs.append(str(sg_id))
 
                 if missing_sgs:
-                    if execution_summary is not None:
-                        execution_summary.status = ScanStatus.PARTIAL
-                        err_msg = (
-                            f"{self.rule_id}: ENI '{eni_id}' references missing or "
-                            f"uncollected Security Group(s) {missing_sgs} (Instance '{inst_id}')."
-                        )
-                        if err_msg not in execution_summary.errors:
-                            execution_summary.errors.append(err_msg)
+                    unassessed_items.append(f"instance:{inst_id}:eni:{eni_id}:missing or uncollected Security Group(s):{missing_sgs}")
                     continue
 
                 confirmed_flows: list[dict[str, Any]] = []
@@ -724,7 +748,13 @@ class NetworkEC2ExposureRule(BaseRule):
                         )
                     )
 
-        if execution_summary is not None:
-            execution_summary.add_success()
+        if unassessed_items and execution_summary is not None:
+            execution_summary.status = ScanStatus.PARTIAL
+            diag_msg = (
+                f"{self.rule_id}: {len(unassessed_items)} item(s) could not be fully assessed "
+                f"(incomplete topology, malformed structure, or unresolvable reference): "
+                f"{', '.join(unassessed_items[:5])}"
+            )
+            execution_summary.errors.append(diag_msg)
 
         return findings

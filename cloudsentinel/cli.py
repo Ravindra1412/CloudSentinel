@@ -432,8 +432,12 @@ def _sync_collector_status(
         if ct_err not in summary.errors:
             summary.errors.append(ct_err)
 
-    # Network Collector category status & overall status
+    # Network Collector category status & non-fatal collection errors
     if collected_data.get("status") == "PARTIAL":
+        summary.status = ScanStatus.PARTIAL
+    for net_err in collected_data.get("errors", []):
+        if net_err not in summary.errors:
+            summary.errors.append(net_err)
         summary.status = ScanStatus.PARTIAL
 
 

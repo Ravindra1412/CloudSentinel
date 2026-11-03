@@ -100,32 +100,34 @@ class NetworkBroadNaclRule(BaseRule):
         if not is_valid:
             return []
 
+        unassessed_items: list[str] = []
+
+        cat_status = collected_data.get("category_status", {}).get("network_acls")
+        if cat_status == "PARTIAL":
+            unassessed_items.append("category:network_acls:partial_collection")
+
         # Optional routing context evidence for informational enrichment
         subnets = collected_data.get("subnets")
         route_tables = collected_data.get("route_tables")
         internet_gateways = collected_data.get("internet_gateways")
-        cat_status = collected_data.get("category_status") or {}
+        full_cat_status = collected_data.get("category_status") or {}
 
         # Routing evidence is considered complete and reliable only if all supporting categories completed cleanly
         routing_evidence_complete = (
             isinstance(subnets, list)
             and isinstance(route_tables, list)
             and isinstance(internet_gateways, list)
-            and cat_status.get("subnets") == "COMPLETE"
-            and cat_status.get("route_tables") == "COMPLETE"
-            and cat_status.get("internet_gateways") == "COMPLETE"
+            and full_cat_status.get("subnets") == "COMPLETE"
+            and full_cat_status.get("route_tables") == "COMPLETE"
+            and full_cat_status.get("internet_gateways") == "COMPLETE"
         )
 
         target_ports = [22, 3389]
 
-        for nacl in network_acls:
+        for idx, nacl in enumerate(network_acls):
             # Validate individual resource structure
             if not isinstance(nacl, dict) or not nacl.get("nacl_id"):
-                if execution_summary is not None:
-                    execution_summary.status = ScanStatus.PARTIAL
-                    err_msg = f"{self.rule_id}: Encountered malformed Network ACL entry: {nacl}"
-                    if err_msg not in execution_summary.errors:
-                        execution_summary.errors.append(err_msg)
+                unassessed_items.append(f"network_acls:index_{idx}:malformed_entry")
                 continue
 
             nacl_id = str(nacl.get("nacl_id"))
@@ -134,24 +136,26 @@ class NetworkBroadNaclRule(BaseRule):
             if not isinstance(associated_subnets, list):
                 associated_subnets = []
 
-            raw_ingress_rules = nacl.get("ingress_rules") or []
-            if not isinstance(raw_ingress_rules, list):
-                if execution_summary is not None:
-                    execution_summary.status = ScanStatus.PARTIAL
-                    err_msg = f"{self.rule_id}: Network ACL '{nacl_id}' has malformed ingress_rules payload."
-                    if err_msg not in execution_summary.errors:
-                        execution_summary.errors.append(err_msg)
+            raw_ingress_rules = nacl.get("ingress_rules")
+            if raw_ingress_rules is None:
+                if "ingress_rules" in nacl:
+                    unassessed_items.append(f"network_acl:{nacl_id}:ingress_rules_null")
+                raw_ingress_rules = []
+            elif not isinstance(raw_ingress_rules, list):
+                unassessed_items.append(f"network_acl:{nacl_id}:ingress_rules_not_list")
                 continue
 
             # Filter valid numbered ingress rules and sort ascending by integer rule_number
             sorted_ingress: list[dict[str, Any]] = []
-            for r in raw_ingress_rules:
+            for r_idx, r in enumerate(raw_ingress_rules):
                 if not isinstance(r, dict):
+                    unassessed_items.append(f"network_acl:{nacl_id}:rule_{r_idx}:not_dict")
                     continue
                 raw_num = r.get("rule_number")
                 try:
                     num_int = int(raw_num)
                 except (ValueError, TypeError):
+                    unassessed_items.append(f"network_acl:{nacl_id}:rule_{r_idx}:invalid_number")
                     continue
                 sorted_ingress.append({**r, "_num": num_int})
 
@@ -225,6 +229,7 @@ class NetworkBroadNaclRule(BaseRule):
                 # - False: Confirmed false (routing evidence complete, and no associated subnet routes to an IGW)
                 # - None: Incomplete/unknown routing evidence
                 has_active_igw_route: bool | None = None
+                routing_indeterminate = False
                 if routing_evidence_complete:
                     if not associated_subnets:
                         has_active_igw_route = False
@@ -232,24 +237,46 @@ class NetworkBroadNaclRule(BaseRule):
                         has_active_igw_route = False
                         for sub_id in associated_subnets:
                             rt = resolve_subnet_route_table(sub_id, vpc_id, route_tables)  # type: ignore[arg-type]
-                            if rt:
-                                for r_entry in (rt.get("routes") or []):
-                                    dest_v4 = r_entry.get("destination_cidr") or r_entry.get("destination_cidr_block")
-                                    dest_v6 = r_entry.get("destination_ipv6_cidr") or r_entry.get("destination_ipv6_cidr_block")
-                                    is_default_route = dest_v4 == "0.0.0.0/0" or dest_v6 == "::/0"
-                                    if (
-                                        is_default_route
-                                        and str(r_entry.get("state") or "").lower() == "active"
-                                    ):
-                                        gw = str(r_entry.get("gateway_id") or "")
-                                        if gw.startswith("igw-"):
-                                            for igw in internet_gateways:  # type: ignore[union-attr]
-                                                if igw.get("igw_id") == gw:
-                                                    if vpc_id in (igw.get("attached_vpc_ids") or []):
-                                                        has_active_igw_route = True
-                                                        break
+                            if rt is None:
+                                continue
+
+                            raw_routes = rt.get("routes") or []
+                            if not isinstance(raw_routes, list):
+                                unassessed_items.append(f"route_table:{rt.get('route_table_id')}:routes_not_list")
+                                routing_indeterminate = True
+                                continue
+
+                            for r_entry in raw_routes:
+                                if not isinstance(r_entry, dict):
+                                    unassessed_items.append(f"route_table:{rt.get('route_table_id')}:malformed_route_entry")
+                                    routing_indeterminate = True
+                                    continue
+
+                                dest_v4 = r_entry.get("destination_cidr") or r_entry.get("destination_cidr_block")
+                                dest_v6 = r_entry.get("destination_ipv6_cidr") or r_entry.get("destination_ipv6_cidr_block")
+                                is_default_route = dest_v4 == "0.0.0.0/0" or dest_v6 == "::/0"
+                                if (
+                                    is_default_route
+                                    and str(r_entry.get("state") or "").lower() == "active"
+                                ):
+                                    gw = str(r_entry.get("gateway_id") or "")
+                                    if gw.startswith("igw-"):
+                                        for igw in internet_gateways:  # type: ignore[union-attr]
+                                            if not isinstance(igw, dict):
+                                                unassessed_items.append("internet_gateways:malformed_entry")
+                                                routing_indeterminate = True
+                                                continue
+                                            if igw.get("igw_id") == gw:
+                                                if vpc_id in (igw.get("attached_vpc_ids") or []):
+                                                    has_active_igw_route = True
+                                                    break
+                                if has_active_igw_route is True:
+                                    break
                             if has_active_igw_route is True:
                                 break
+
+                        if has_active_igw_route is not True and routing_indeterminate:
+                            has_active_igw_route = None
                 else:
                     has_active_igw_route = None
 
@@ -303,7 +330,13 @@ class NetworkBroadNaclRule(BaseRule):
                     )
                 )
 
-        if execution_summary is not None:
-            execution_summary.add_success()
+        if unassessed_items and execution_summary is not None:
+            execution_summary.status = ScanStatus.PARTIAL
+            diag_msg = (
+                f"{self.rule_id}: {len(unassessed_items)} item(s) could not be fully assessed "
+                f"(incomplete inventory, malformed structure, or indeterminate routing): "
+                f"{', '.join(unassessed_items[:5])}"
+            )
+            execution_summary.errors.append(diag_msg)
 
         return findings

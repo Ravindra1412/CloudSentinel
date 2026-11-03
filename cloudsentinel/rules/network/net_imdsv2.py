@@ -73,14 +73,16 @@ class NetworkIMDSv2Rule(BaseRule):
         if not is_valid:
             return []
 
-        for inst in instances:
+        unassessed_items: list[str] = []
+
+        cat_status = collected_data.get("category_status", {}).get("instances")
+        if cat_status == "PARTIAL":
+            unassessed_items.append("category:instances:partial_collection")
+
+        for idx, inst in enumerate(instances):
             # Validate individual resource structure (do not let malformed resources silently pass)
             if not isinstance(inst, dict) or not inst.get("instance_id"):
-                if execution_summary is not None:
-                    execution_summary.status = ScanStatus.PARTIAL
-                    err_msg = f"{self.rule_id}: Encountered malformed instance entry: {inst}"
-                    if err_msg not in execution_summary.errors:
-                        execution_summary.errors.append(err_msg)
+                unassessed_items.append(f"instances:index_{idx}:malformed_entry")
                 continue
 
             inst_id = str(inst.get("instance_id"))
@@ -179,7 +181,13 @@ class NetworkIMDSv2Rule(BaseRule):
                 )
             )
 
-        if execution_summary is not None:
-            execution_summary.add_success()
+        if unassessed_items and execution_summary is not None:
+            execution_summary.status = ScanStatus.PARTIAL
+            diag_msg = (
+                f"{self.rule_id}: {len(unassessed_items)} item(s) could not be fully assessed "
+                f"(incomplete category or malformed instance entry): "
+                f"{', '.join(unassessed_items[:5])}"
+            )
+            execution_summary.errors.append(diag_msg)
 
         return findings

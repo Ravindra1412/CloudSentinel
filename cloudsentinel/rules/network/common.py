@@ -33,8 +33,7 @@ def validate_security_groups_evidence(
        - Status is explicitly 'PARTIAL'.
        - security_groups is a valid list containing >= 1 resources.
        -> Allow evaluation (return True, security_groups, region).
-       -> Ensure execution_summary.status remains ScanStatus.PARTIAL.
-       -> Record a diagnostic explaining that assessment used partial evidence.
+       -> Calling rule handles partial aggregation and diagnostic reporting.
 
     3. Complete Evidence:
        - Status is explicitly 'COMPLETE'.
@@ -53,8 +52,7 @@ def validate_security_groups_evidence(
     if not isinstance(collected_data, dict):
         if execution_summary is not None:
             err_msg = f"{rule_id}: Collected data is missing or malformed."
-            if err_msg not in execution_summary.errors:
-                execution_summary.errors.append(err_msg)
+            execution_summary.errors.append(err_msg)
             execution_summary.status = ScanStatus.PARTIAL
         return False, [], "unknown"
 
@@ -62,16 +60,14 @@ def validate_security_groups_evidence(
     if not isinstance(category_status, dict):
         if execution_summary is not None:
             err_msg = f"{rule_id}: Category status metadata is missing or malformed."
-            if err_msg not in execution_summary.errors:
-                execution_summary.errors.append(err_msg)
+            execution_summary.errors.append(err_msg)
             execution_summary.status = ScanStatus.PARTIAL
         return False, [], "unknown"
 
     if "security_groups" not in category_status:
         if execution_summary is not None:
             err_msg = f"{rule_id}: 'security_groups' category status key is missing."
-            if err_msg not in execution_summary.errors:
-                execution_summary.errors.append(err_msg)
+            execution_summary.errors.append(err_msg)
             execution_summary.status = ScanStatus.PARTIAL
         return False, [], "unknown"
 
@@ -81,8 +77,7 @@ def validate_security_groups_evidence(
     if not isinstance(raw_sgs, list):
         if execution_summary is not None:
             err_msg = f"{rule_id}: Security Group list is missing or malformed."
-            if err_msg not in execution_summary.errors:
-                execution_summary.errors.append(err_msg)
+            execution_summary.errors.append(err_msg)
             execution_summary.status = ScanStatus.PARTIAL
         return False, [], "unknown"
 
@@ -98,26 +93,19 @@ def validate_security_groups_evidence(
     # PARTIAL status: Evaluate only if valid, non-empty resources exist
     if sg_status == "PARTIAL":
         if len(raw_sgs) > 0:
-            if execution_summary is not None:
-                execution_summary.status = ScanStatus.PARTIAL
-                diag_msg = f"{rule_id}: Evaluated partial Security Group evidence; assessment inventory may be incomplete."
-                if diag_msg not in execution_summary.errors:
-                    execution_summary.errors.append(diag_msg)
             return True, raw_sgs, region
         else:
             # PARTIAL with empty resource list -> fail closed (no usable evidence)
             if execution_summary is not None:
                 err_msg = f"{rule_id}: Security Group collection was PARTIAL but contained no usable resources."
-                if err_msg not in execution_summary.errors:
-                    execution_summary.errors.append(err_msg)
+                execution_summary.errors.append(err_msg)
                 execution_summary.status = ScanStatus.PARTIAL
             return False, [], region
 
     # Any other status (ERROR, ACCESS_DENIED, INCOMPLETE, etc.) -> Fail closed
     if execution_summary is not None:
         err_msg = f"{rule_id}: Security Group data was inaccessible or incomplete ({sg_status})."
-        if err_msg not in execution_summary.errors:
-            execution_summary.errors.append(err_msg)
+        execution_summary.errors.append(err_msg)
         execution_summary.status = ScanStatus.PARTIAL
     return False, [], region
 
@@ -141,8 +129,7 @@ def validate_instances_evidence(
     if not isinstance(collected_data, dict):
         if execution_summary is not None:
             err_msg = f"{rule_id}: Collected data is missing or malformed."
-            if err_msg not in execution_summary.errors:
-                execution_summary.errors.append(err_msg)
+            execution_summary.errors.append(err_msg)
             execution_summary.status = ScanStatus.PARTIAL
         return False, [], "unknown"
 
@@ -150,16 +137,14 @@ def validate_instances_evidence(
     if not isinstance(category_status, dict):
         if execution_summary is not None:
             err_msg = f"{rule_id}: Category status metadata is missing or malformed."
-            if err_msg not in execution_summary.errors:
-                execution_summary.errors.append(err_msg)
+            execution_summary.errors.append(err_msg)
             execution_summary.status = ScanStatus.PARTIAL
         return False, [], "unknown"
 
     if "instances" not in category_status:
         if execution_summary is not None:
             err_msg = f"{rule_id}: 'instances' category status key is missing."
-            if err_msg not in execution_summary.errors:
-                execution_summary.errors.append(err_msg)
+            execution_summary.errors.append(err_msg)
             execution_summary.status = ScanStatus.PARTIAL
         return False, [], "unknown"
 
@@ -169,8 +154,7 @@ def validate_instances_evidence(
     if not isinstance(raw_instances, list):
         if execution_summary is not None:
             err_msg = f"{rule_id}: Instance list is missing or malformed."
-            if err_msg not in execution_summary.errors:
-                execution_summary.errors.append(err_msg)
+            execution_summary.errors.append(err_msg)
             execution_summary.status = ScanStatus.PARTIAL
         return False, [], "unknown"
 
@@ -186,26 +170,19 @@ def validate_instances_evidence(
     # PARTIAL status: Evaluate only if valid, non-empty resources exist
     if inst_status == "PARTIAL":
         if len(raw_instances) > 0:
-            if execution_summary is not None:
-                execution_summary.status = ScanStatus.PARTIAL
-                diag_msg = f"{rule_id}: Evaluated partial Instance evidence; assessment inventory may be incomplete."
-                if diag_msg not in execution_summary.errors:
-                    execution_summary.errors.append(diag_msg)
             return True, raw_instances, region
         else:
             # PARTIAL with empty resource list -> fail closed (no usable evidence)
             if execution_summary is not None:
                 err_msg = f"{rule_id}: Instance collection was PARTIAL but contained no usable resources."
-                if err_msg not in execution_summary.errors:
-                    execution_summary.errors.append(err_msg)
+                execution_summary.errors.append(err_msg)
                 execution_summary.status = ScanStatus.PARTIAL
             return False, [], region
 
     # Any other status (ERROR, ACCESS_DENIED, INCOMPLETE, etc.) -> Fail closed
     if execution_summary is not None:
         err_msg = f"{rule_id}: Instance data was inaccessible or incomplete ({inst_status})."
-        if err_msg not in execution_summary.errors:
-            execution_summary.errors.append(err_msg)
+        execution_summary.errors.append(err_msg)
         execution_summary.status = ScanStatus.PARTIAL
     return False, [], region
 
@@ -229,8 +206,7 @@ def validate_nacl_evidence(
     if not isinstance(collected_data, dict):
         if execution_summary is not None:
             err_msg = f"{rule_id}: Collected data is missing or malformed."
-            if err_msg not in execution_summary.errors:
-                execution_summary.errors.append(err_msg)
+            execution_summary.errors.append(err_msg)
             execution_summary.status = ScanStatus.PARTIAL
         return False, [], "unknown"
 
@@ -238,16 +214,14 @@ def validate_nacl_evidence(
     if not isinstance(category_status, dict):
         if execution_summary is not None:
             err_msg = f"{rule_id}: Category status metadata is missing or malformed."
-            if err_msg not in execution_summary.errors:
-                execution_summary.errors.append(err_msg)
+            execution_summary.errors.append(err_msg)
             execution_summary.status = ScanStatus.PARTIAL
         return False, [], "unknown"
 
     if "network_acls" not in category_status:
         if execution_summary is not None:
             err_msg = f"{rule_id}: 'network_acls' category status key is missing."
-            if err_msg not in execution_summary.errors:
-                execution_summary.errors.append(err_msg)
+            execution_summary.errors.append(err_msg)
             execution_summary.status = ScanStatus.PARTIAL
         return False, [], "unknown"
 
@@ -257,8 +231,7 @@ def validate_nacl_evidence(
     if not isinstance(raw_nacls, list):
         if execution_summary is not None:
             err_msg = f"{rule_id}: Network ACL list is missing or malformed."
-            if err_msg not in execution_summary.errors:
-                execution_summary.errors.append(err_msg)
+            execution_summary.errors.append(err_msg)
             execution_summary.status = ScanStatus.PARTIAL
         return False, [], "unknown"
 
@@ -274,26 +247,19 @@ def validate_nacl_evidence(
     # PARTIAL status: Evaluate only if valid, non-empty resources exist
     if nacl_status == "PARTIAL":
         if len(raw_nacls) > 0:
-            if execution_summary is not None:
-                execution_summary.status = ScanStatus.PARTIAL
-                diag_msg = f"{rule_id}: Evaluated partial Network ACL evidence; assessment inventory may be incomplete."
-                if diag_msg not in execution_summary.errors:
-                    execution_summary.errors.append(diag_msg)
             return True, raw_nacls, region
         else:
             # PARTIAL with empty resource list -> fail closed (no usable evidence)
             if execution_summary is not None:
                 err_msg = f"{rule_id}: Network ACL collection was PARTIAL but contained no usable resources."
-                if err_msg not in execution_summary.errors:
-                    execution_summary.errors.append(err_msg)
+                execution_summary.errors.append(err_msg)
                 execution_summary.status = ScanStatus.PARTIAL
             return False, [], region
 
     # Any other status (ERROR, ACCESS_DENIED, INCOMPLETE, etc.) -> Fail closed
     if execution_summary is not None:
         err_msg = f"{rule_id}: Network ACL data was inaccessible or incomplete ({nacl_status})."
-        if err_msg not in execution_summary.errors:
-            execution_summary.errors.append(err_msg)
+        execution_summary.errors.append(err_msg)
         execution_summary.status = ScanStatus.PARTIAL
     return False, [], region
 
@@ -332,8 +298,7 @@ def validate_ec2_exposure_evidence(
        - One or more categories have status 'PARTIAL' with >= 1 items.
        - All other required categories are 'COMPLETE' or 'PARTIAL' with >= 1 items.
        -> Allow evaluation (return True, resources_dict, region).
-       -> Mark execution_summary.status = ScanStatus.PARTIAL.
-       -> Record a diagnostic explaining that assessment used partial evidence.
+       -> Calling rule handles partial aggregation and diagnostic reporting.
 
     3. Complete Evidence:
        - All required categories have status 'COMPLETE' with valid lists.
@@ -350,8 +315,7 @@ def validate_ec2_exposure_evidence(
     if not isinstance(collected_data, dict):
         if execution_summary is not None:
             err_msg = f"{rule_id}: Collected data is missing or malformed."
-            if err_msg not in execution_summary.errors:
-                execution_summary.errors.append(err_msg)
+            execution_summary.errors.append(err_msg)
             execution_summary.status = ScanStatus.PARTIAL
         return False, {}, "unknown"
 
@@ -359,8 +323,7 @@ def validate_ec2_exposure_evidence(
     if not isinstance(category_status, dict):
         if execution_summary is not None:
             err_msg = f"{rule_id}: Category status metadata is missing or malformed."
-            if err_msg not in execution_summary.errors:
-                execution_summary.errors.append(err_msg)
+            execution_summary.errors.append(err_msg)
             execution_summary.status = ScanStatus.PARTIAL
         return False, {}, "unknown"
 
@@ -384,8 +347,7 @@ def validate_ec2_exposure_evidence(
         if cat not in category_status:
             if execution_summary is not None:
                 err_msg = f"{rule_id}: '{cat}' category status key is missing."
-                if err_msg not in execution_summary.errors:
-                    execution_summary.errors.append(err_msg)
+                execution_summary.errors.append(err_msg)
                 execution_summary.status = ScanStatus.PARTIAL
             return False, {}, region
 
@@ -393,8 +355,7 @@ def validate_ec2_exposure_evidence(
         if c_status in ("ERROR", "ACCESS_DENIED"):
             if execution_summary is not None:
                 err_msg = f"{rule_id}: {cat} data was inaccessible or incomplete ({c_status})."
-                if err_msg not in execution_summary.errors:
-                    execution_summary.errors.append(err_msg)
+                execution_summary.errors.append(err_msg)
                 execution_summary.status = ScanStatus.PARTIAL
             return False, {}, region
 
@@ -402,37 +363,25 @@ def validate_ec2_exposure_evidence(
         if not isinstance(raw_list, list):
             if execution_summary is not None:
                 err_msg = f"{rule_id}: {cat} list is missing or malformed."
-                if err_msg not in execution_summary.errors:
-                    execution_summary.errors.append(err_msg)
+                execution_summary.errors.append(err_msg)
                 execution_summary.status = ScanStatus.PARTIAL
             return False, {}, region
 
         if c_status == "PARTIAL" and len(raw_list) == 0:
             if execution_summary is not None:
                 err_msg = f"{rule_id}: {cat} collection was PARTIAL but contained no usable resources."
-                if err_msg not in execution_summary.errors:
-                    execution_summary.errors.append(err_msg)
+                execution_summary.errors.append(err_msg)
                 execution_summary.status = ScanStatus.PARTIAL
             return False, {}, region
 
         if c_status not in ("COMPLETE", "PARTIAL"):
             if execution_summary is not None:
                 err_msg = f"{rule_id}: {cat} data has unhandled or incomplete status ({c_status})."
-                if err_msg not in execution_summary.errors:
-                    execution_summary.errors.append(err_msg)
+                execution_summary.errors.append(err_msg)
                 execution_summary.status = ScanStatus.PARTIAL
             return False, {}, region
-
-    # Check if any category was partial
-    has_partial = any(category_status.get(cat) == "PARTIAL" for cat in required_categories)
-    if has_partial and execution_summary is not None:
-        execution_summary.status = ScanStatus.PARTIAL
-        diag_msg = f"{rule_id}: Evaluated partial network evidence; assessment inventory may be incomplete."
-        if diag_msg not in execution_summary.errors:
-            execution_summary.errors.append(diag_msg)
 
     resources_dict: dict[str, list[dict[str, Any]]] = {
         cat: collected_data[cat] for cat in required_categories
     }
     return True, resources_dict, region
-

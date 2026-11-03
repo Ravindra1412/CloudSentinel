@@ -27,6 +27,7 @@ from cloudsentinel.rules.network import (
     NetworkBroadNaclRule,
     validate_ec2_exposure_evidence,
 )
+from cloudsentinel.cli import invoke_rule, _sync_collector_status
 
 
 # =============================================================================
@@ -265,8 +266,8 @@ class TestNetworkSSHExposureRule:
         findings = rule.evaluate(data, execution_summary=summary)
 
         assert findings == []
-        assert summary.successful_checks == 1
-        assert summary.total_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 0
         assert summary.status == ScanStatus.COMPLETE
 
 
@@ -403,7 +404,8 @@ class TestNetworkRDPExposureRule:
         findings = rule.evaluate(data, execution_summary=summary)
 
         assert findings == []
-        assert summary.successful_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 0
 
 
 # =============================================================================
@@ -995,7 +997,7 @@ class TestSecurityGroupRulesExecutionSummaryContract:
     """Verifies that Security Group rules adhere to the project ExecutionSummary contract."""
 
     def test_clean_sg_assessment_without_findings_calls_add_success(self):
-        """50. Clean assessment with 0 findings increments successful_checks and total_checks."""
+        """50. Clean assessment with 0 findings leaves check counters unmutated for CLI fallback."""
         rule = NetworkSSHExposureRule()
         sg = build_security_group(inbound_rules=[])
         data = build_collected_sg_data([sg])
@@ -1004,13 +1006,13 @@ class TestSecurityGroupRulesExecutionSummaryContract:
         findings = rule.evaluate(data, execution_summary=summary)
 
         assert findings == []
-        assert summary.successful_checks == 1
-        assert summary.total_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 0
         assert summary.failed_checks == 0
         assert summary.status == ScanStatus.COMPLETE
 
     def test_clean_sg_assessment_with_findings_calls_add_success(self):
-        """51. Critical Invariant: Discovering a finding is a successful assessment (add_success)."""
+        """51. Clean assessment with findings leaves check counters unmutated for CLI fallback."""
         rule = NetworkSSHExposureRule()
         sg = build_security_group(
             inbound_rules=[build_ip_permission(protocol="6", from_port=22, to_port=22, ipv4_cidrs=["0.0.0.0/0"])]
@@ -1021,8 +1023,8 @@ class TestSecurityGroupRulesExecutionSummaryContract:
         findings = rule.evaluate(data, execution_summary=summary)
 
         assert len(findings) == 1
-        assert summary.successful_checks == 1
-        assert summary.total_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 0
         assert summary.failed_checks == 0
         assert summary.status == ScanStatus.COMPLETE
 
@@ -1039,7 +1041,8 @@ class TestSecurityGroupRulesExecutionSummaryContract:
         findings = rule.evaluate(data, execution_summary=summary)
 
         assert findings == []
-        assert summary.successful_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 1
         assert summary.failed_checks == 1
         assert summary.status == ScanStatus.PARTIAL
 
@@ -1154,8 +1157,9 @@ class TestFailClosedAndPartialEvidenceHandling:
 
         assert len(findings) >= 1
         assert summary.status == ScanStatus.PARTIAL
-        assert summary.successful_checks == 1
-        assert any("Evaluated partial Security Group evidence" in err for err in summary.errors)
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 0
+        assert any("could not be fully assessed" in err or "partial_collection" in err for err in summary.errors)
 
     def test_partial_status_with_empty_sg_list_fails_closed(self, rule_cls, violating_sg_kwargs):
         """PARTIAL status with an empty security group list fails closed without creating false clean success."""
@@ -1187,7 +1191,7 @@ class TestFailClosedAndPartialEvidenceHandling:
         assert any("Security Group list is missing or malformed" in err for err in summary.errors)
 
     def test_valid_complete_status_zero_findings_calls_add_success(self, rule_cls, violating_sg_kwargs):
-        """Valid COMPLETE status with zero findings increments successful_checks and keeps COMPLETE status."""
+        """Valid COMPLETE status with zero findings preserves COMPLETE status and leaves counters unmutated."""
         rule = rule_cls()
         summary = ExecutionSummary()
         sg = build_security_group(inbound_rules=[], outbound_rules=[])
@@ -1196,11 +1200,12 @@ class TestFailClosedAndPartialEvidenceHandling:
 
         assert findings == []
         assert summary.status == ScanStatus.COMPLETE
-        assert summary.successful_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 0
         assert summary.failed_checks == 0
 
     def test_valid_complete_status_with_findings_calls_add_success(self, rule_cls, violating_sg_kwargs):
-        """Valid COMPLETE status with findings returns findings, increments successful_checks, and remains COMPLETE."""
+        """Valid COMPLETE status with findings returns findings and leaves counters unmutated."""
         rule = rule_cls()
         summary = ExecutionSummary()
         sg = build_security_group(**violating_sg_kwargs)
@@ -1209,7 +1214,8 @@ class TestFailClosedAndPartialEvidenceHandling:
 
         assert len(findings) >= 1
         assert summary.status == ScanStatus.COMPLETE
-        assert summary.successful_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 0
         assert summary.failed_checks == 0
 
     def test_upstream_partial_remains_partial_on_evaluation(self, rule_cls, violating_sg_kwargs):
@@ -1225,7 +1231,8 @@ class TestFailClosedAndPartialEvidenceHandling:
 
         assert len(findings) >= 1
         assert summary.status == ScanStatus.PARTIAL
-        assert summary.successful_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 1
         assert summary.failed_checks == 1
 
 
@@ -1316,7 +1323,8 @@ class TestNetworkIMDSv2Rule:
         findings = rule.evaluate(data, execution_summary=summary)
 
         assert len(findings) == 0
-        assert summary.successful_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 0
         assert summary.status == ScanStatus.COMPLETE
 
     def test_imdsv1_optional_is_non_compliant(self):
@@ -1344,7 +1352,8 @@ class TestNetworkIMDSv2Rule:
         assert f.evidence["http_tokens"] == "optional"
         assert f.evidence["http_endpoint"] == "enabled"
         assert f.evidence["http_put_response_hop_limit"] == 1
-        assert summary.successful_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 0
 
     def test_imds_endpoint_disabled_is_compliant(self):
         """Instance with http_endpoint == 'disabled' is compliant even if tokens are optional."""
@@ -1365,7 +1374,8 @@ class TestNetworkIMDSv2Rule:
         findings = rule.evaluate(data, execution_summary=summary)
 
         assert len(findings) == 0
-        assert summary.successful_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 0
 
     def test_stopped_instance_with_imdsv1_is_non_compliant(self):
         """Stopped instance with http_tokens == 'optional' is evaluated and non-compliant."""
@@ -1406,7 +1416,8 @@ class TestNetworkIMDSv2Rule:
         findings = rule.evaluate(data, execution_summary=summary)
 
         assert len(findings) == 0
-        assert summary.successful_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 0
 
     def test_missing_http_tokens_is_non_compliant(self):
         """Instance with null/missing http_tokens defaults to IMDSv1 in AWS and is non-compliant."""
@@ -1468,7 +1479,7 @@ class TestNetworkIMDSv2Rule:
 
         assert len(findings) == 0
         assert summary.status == ScanStatus.PARTIAL
-        assert any("Encountered malformed instance entry" in err for err in summary.errors)
+        assert any("could not be fully assessed" in err or "malformed_entry" in err for err in summary.errors)
 
     def test_inaccessible_instances_evidence_fails_closed(self):
         """Inaccessible instance evidence (ERROR/ACCESS_DENIED) fails closed without adding success."""
@@ -1496,8 +1507,9 @@ class TestNetworkIMDSv2Rule:
 
         assert len(findings) == 1
         assert summary.status == ScanStatus.PARTIAL
-        assert summary.successful_checks == 1
-        assert any("Evaluated partial Instance evidence" in err for err in summary.errors)
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 0
+        assert any("could not be fully assessed" in err or "partial_collection" in err for err in summary.errors)
 
     def test_empty_partial_instances_evidence_fails_closed(self):
         """PARTIAL instance status with empty list fails closed (no usable resources)."""
@@ -1548,7 +1560,8 @@ class TestNetworkBroadNaclRule:
         assert f.cis_id == "5.1"
         assert f.evidence["exposed_ports"] == [22]
         assert len(f.evidence["violating_rules"]) == 1
-        assert summary.successful_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 0
         assert summary.status == ScanStatus.COMPLETE
 
     def test_nacl_allows_rdp_3389_from_world_generates_finding(self):
@@ -1906,7 +1919,7 @@ class TestNetworkBroadNaclRule:
 
         assert len(findings) == 0
         assert summary.status == ScanStatus.PARTIAL
-        assert any("Encountered malformed Network ACL entry" in err for err in summary.errors)
+        assert any("could not be fully assessed" in err or "malformed_entry" in err for err in summary.errors)
 
     def test_inaccessible_nacl_evidence_fails_closed(self):
         """Inaccessible Network ACL evidence (ERROR/ACCESS_DENIED) fails closed without adding success."""
@@ -1944,8 +1957,9 @@ class TestNetworkBroadNaclRule:
 
         assert len(findings) == 1
         assert summary.status == ScanStatus.PARTIAL
-        assert summary.successful_checks == 1
-        assert any("Evaluated partial Network ACL evidence" in err for err in summary.errors)
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 0
+        assert any("could not be fully assessed" in err or "partial_collection" in err for err in summary.errors)
 
     def test_nacl_allows_ssh_22_from_ipv6_world_generates_finding(self):
         """Network ACL with ingress rule allowing ::/0 on TCP 22 generates a finding."""
@@ -1977,7 +1991,8 @@ class TestNetworkBroadNaclRule:
         assert f.evidence["exposed_ports"] == [22]
         assert len(f.evidence["violating_rules"]) == 1
         assert f.evidence["violating_rules"][0]["ipv6_cidr_block"] == "::/0"
-        assert summary.successful_checks == 1
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 0
         assert summary.status == ScanStatus.COMPLETE
 
     def test_nacl_allows_rdp_3389_from_ipv6_world_generates_finding(self):
@@ -2975,7 +2990,7 @@ class TestNetworkEC2ExposureRule:
 
         assert len(findings) == 0
         assert summary.status == ScanStatus.PARTIAL
-        assert any("references missing or uncollected subnet" in err for err in summary.errors)
+        assert any("missing_subnet" in err or "could not be fully assessed" in err for err in summary.errors)
 
     # --- Scenario 32: Missing NACL association or NACL record ---
     def test_missing_nacl_association_or_record(self):
@@ -2989,7 +3004,7 @@ class TestNetworkEC2ExposureRule:
 
         assert len(findings) == 0
         assert summary.status == ScanStatus.PARTIAL
-        assert any("references missing or uncollected Network ACL" in err for err in summary.errors)
+        assert any("missing_nacl" in err or "could not be fully assessed" in err for err in summary.errors)
 
     # --- Scenario 33: Missing SG record ---
     def test_missing_sg_record(self):
@@ -3002,7 +3017,7 @@ class TestNetworkEC2ExposureRule:
 
         assert len(findings) == 0
         assert summary.status == ScanStatus.PARTIAL
-        assert any("references missing or uncollected Security Group" in err for err in summary.errors)
+        assert any("missing_sg" in err or "could not be fully assessed" in err for err in summary.errors)
 
     # --- Scenario 34: Missing route-table or IGW evidence ---
     def test_missing_route_table_or_igw_evidence(self):
@@ -3015,7 +3030,7 @@ class TestNetworkEC2ExposureRule:
 
         assert len(findings) == 0
         assert summary.status == ScanStatus.PARTIAL
-        assert any("Unable to resolve route table" in err for err in summary.errors)
+        assert any("unresolvable_route_table" in err or "could not be fully assessed" in err for err in summary.errors)
 
     # --- Scenario 35: Inaccessible category status ---
     def test_inaccessible_category_status(self):
@@ -3042,8 +3057,9 @@ class TestNetworkEC2ExposureRule:
 
         assert len(findings) == 1
         assert summary.status == ScanStatus.PARTIAL
-        assert summary.successful_checks == 1
-        assert any("Evaluated partial network evidence" in err for err in summary.errors)
+        assert summary.successful_checks == 0
+        assert summary.total_checks == 0
+        assert any("partial_collection" in err or "could not be fully assessed" in err for err in summary.errors)
 
     # --- Scenario 37: Malformed evidence handling ---
     def test_malformed_evidence_handling(self):
@@ -3056,7 +3072,7 @@ class TestNetworkEC2ExposureRule:
 
         assert len(findings) == 1  # Valid instance still evaluated
         assert summary.status == ScanStatus.PARTIAL
-        assert any("Encountered malformed instance entry" in err for err in summary.errors)
+        assert any("malformed_instance_element" in err or "could not be fully assessed" in err for err in summary.errors)
 
     # --- Scenario 38: TCP, UDP, and all-protocol rules ---
     def test_tcp_udp_and_all_protocol_rules(self):
@@ -3225,5 +3241,279 @@ class TestNetworkEC2ExposureRule:
 
         assert len(findings) == 1
         assert findings[0].evidence["eni_id"] == "eni-same"
+
+
+# =============================================================================
+# 10. Stage 3.12: Network Rules Reliability and Check Accounting Tests
+# =============================================================================
+
+class TestNetworkRulesReliabilityAndAccounting:
+    """
+    Comprehensive regression suite for Stage 3.12 network reliability.
+
+    Verifies:
+    - Invocational consolidated diagnostic aggregation (exactly 1 error per partial evaluation).
+    - Repeated identical evaluations producing two failed checks through CLI orchestration.
+    - Zero phantom successes on repeated evaluations.
+    - Safe handling of non-dict and malformed items across all network rule domains.
+    - Collector-to-summary non-fatal error transfer and separation from rule-level check accounting.
+    - Clean evaluation of all 8 network rules producing 8 successful checks through CLI fallback.
+    """
+
+    @staticmethod
+    def _evaluate_rule_via_cli(rule: Any, collected_data: dict[str, Any], summary: ExecutionSummary) -> list[Any]:
+        """Simulates CLI fallback check accounting loop for rule invocation."""
+        total_before = summary.total_checks
+        errors_before = len(summary.errors)
+        findings = invoke_rule(rule, collected_data, summary)
+        if summary.total_checks == total_before:
+            if len(summary.errors) > errors_before:
+                summary.total_checks += 1
+                summary.failed_checks += 1
+            else:
+                summary.add_success()
+        return findings
+
+    def test_net_rules_single_consolidated_diagnostic_on_partial(self):
+        """1. Consolidated diagnostic: Multiple malformed items produce exactly one error string per rule evaluation."""
+        rule = NetworkSSHExposureRule()
+        sg_data = build_collected_sg_data([
+            "non_dict_sg_1",
+            "non_dict_sg_2",
+            build_security_group(inbound_rules=["not_a_dict_rule", {"protocol": "6", "from_port": 22, "to_port": 22, "ipv4_cidrs": [12345]}]),
+        ])
+        summary = ExecutionSummary()
+        findings = rule.evaluate(sg_data, execution_summary=summary)
+
+        assert findings == []
+        assert len(summary.errors) == 1
+        assert "NET-001: 4 item(s) could not be fully assessed" in summary.errors[0]
+        assert summary.status == ScanStatus.PARTIAL
+
+    def test_net_rules_repeated_identical_evaluations_produce_two_failures(self):
+        """2. Repeated evaluation: Two consecutive identical partial evaluations produce exactly 2 failed checks."""
+        summary = ExecutionSummary()
+        rule = NetworkSSHExposureRule()
+        malformed_data = build_collected_sg_data(["not_a_dict_sg"])
+
+        self._evaluate_rule_via_cli(rule, malformed_data, summary)
+        assert summary.total_checks == 1
+        assert summary.failed_checks == 1
+        assert summary.successful_checks == 0
+        assert len(summary.errors) == 1
+        assert summary.status == ScanStatus.PARTIAL
+
+        self._evaluate_rule_via_cli(rule, malformed_data, summary)
+        assert summary.total_checks == 2
+        assert summary.failed_checks == 2
+        assert summary.successful_checks == 0  # Invariant: Zero phantom successes!
+        assert len(summary.errors) == 2
+        assert summary.status == ScanStatus.PARTIAL
+
+    def test_net_sg_rules_non_dict_elements_skipped_preserves_findings(self):
+        """3. Defensive SG: Non-dict elements in security groups list are skipped; valid findings preserved."""
+        rule = NetworkSSHExposureRule()
+        violating_sg = build_security_group(
+            group_id="sg-valid-violating",
+            inbound_rules=[{"protocol": "6", "from_port": 22, "to_port": 22, "ipv4_cidrs": ["0.0.0.0/0"]}],
+        )
+        sg_data = build_collected_sg_data(["not_a_dict", 42, None, violating_sg])
+        summary = ExecutionSummary()
+        findings = rule.evaluate(sg_data, execution_summary=summary)
+
+        assert len(findings) == 1
+        assert findings[0].resource_id == "arn:aws:ec2:us-east-1::security-group/sg-valid-violating"
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 1
+        assert "3 item(s) could not be fully assessed" in summary.errors[0]
+
+    def test_net_sg_rules_malformed_rules_container_and_entries(self):
+        """4. Rule payload: Inbound rules as None, wrong type, or containing non-dict rules are safely skipped."""
+        rule = NetworkRDPExposureRule()
+        sg_none_rules = build_security_group(group_id="sg-none-rules", inbound_rules=None)
+        sg_str_rules = {"group_id": "sg-str-rules", "inbound_rules": "not_a_list"}
+        sg_mixed_rules = build_security_group(
+            group_id="sg-mixed",
+            inbound_rules=[
+                "not_a_dict_rule",
+                {"protocol": "6", "from_port": 3389, "to_port": 3389, "ipv4_cidrs": ["0.0.0.0/0"]},
+            ],
+        )
+        sg_data = build_collected_sg_data([sg_none_rules, sg_str_rules, sg_mixed_rules])
+        summary = ExecutionSummary()
+        findings = rule.evaluate(sg_data, execution_summary=summary)
+
+        assert len(findings) == 1
+        assert findings[0].resource_id == "arn:aws:ec2:us-east-1::security-group/sg-mixed"
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 1
+
+    def test_net_sg_rules_malformed_and_non_string_cidrs(self):
+        """5. CIDR semantics: Non-string or malformed CIDR entries do not raise TypeError and valid findings are generated."""
+        rule = NetworkAllTrafficRule()
+        sg = build_security_group(
+            group_id="sg-bad-cidrs",
+            inbound_rules=[{
+                "protocol": "-1",
+                "from_port": None,
+                "to_port": None,
+                "ipv4_cidrs": [None, 99999, "0.0.0.0/0"],
+            }],
+        )
+        sg_data = build_collected_sg_data([sg])
+        summary = ExecutionSummary()
+        findings = rule.evaluate(sg_data, execution_summary=summary)
+
+        assert len(findings) == 1
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 1
+        assert "2 item(s) could not be fully assessed" in summary.errors[0]
+
+    def test_net_sg_rules_missing_optional_fields_backward_compatible(self):
+        """6. Backward compatibility: SGs with omitted description, tags, outbound_rules or None vpc_id evaluate cleanly."""
+        rule = NetworkSensitivePortsRule()
+        minimal_sg = {
+            "group_id": "sg-minimal",
+            "inbound_rules": [{"protocol": "6", "from_port": 443, "to_port": 443, "ipv4_cidrs": ["0.0.0.0/0"]}],
+        }
+        sg_data = build_collected_sg_data([minimal_sg])
+        summary = ExecutionSummary()
+        findings = rule.evaluate(sg_data, execution_summary=summary)
+
+        assert findings == []
+        assert summary.errors == []
+        assert summary.status == ScanStatus.COMPLETE
+
+    def test_net005_malformed_topology_seven_categories(self):
+        """7. NET-005 complete topology validation: Non-dict items across all 7 categories are filtered and aggregated."""
+        setup = build_exposure_setup()
+        setup["instances"].append("malformed_instance")
+        setup["security_groups"].append("malformed_sg")
+        setup["subnets"].append("malformed_subnet")
+        setup["route_tables"].append("malformed_rt")
+        setup["internet_gateways"].append("malformed_igw")
+        setup["network_acls"].append("malformed_nacl")
+        setup["vpcs"].append("malformed_vpc")
+
+        summary = ExecutionSummary()
+        findings = NetworkEC2ExposureRule().evaluate(setup, execution_summary=summary)
+
+        assert len(findings) == 1
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 1
+        assert "7 item(s) could not be fully assessed" in summary.errors[0]
+
+    def test_net008_malformed_routes_and_igws_tracks_indeterminate(self):
+        """8. NET-008 routing tracking: Malformed route entries / IGWs set has_active_igw_route to None and mark PARTIAL."""
+        nacl = {
+            "nacl_id": "acl-01",
+            "vpc_id": "vpc-01",
+            "associated_subnet_ids": ["subnet-01"],
+            "ingress_rules": [{"rule_number": 100, "protocol": "6", "rule_action": "allow", "cidr_block": "0.0.0.0/0", "from_port": 22, "to_port": 22}],
+        }
+        subnets = [{"subnet_id": "subnet-01", "vpc_id": "vpc-01"}]
+        route_tables = [{"route_table_id": "rt-01", "vpc_id": "vpc-01", "associated_subnet_ids": ["subnet-01"], "routes": ["malformed_route_string"]}]
+        igws = ["malformed_igw_string"]
+        data = build_collected_nacl_data([nacl], subnets=subnets, route_tables=route_tables, internet_gateways=igws)
+
+        summary = ExecutionSummary()
+        findings = NetworkBroadNaclRule().evaluate(data, execution_summary=summary)
+
+        assert len(findings) == 1
+        assert findings[0].evidence["has_active_igw_route"] is None
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 1
+        assert "route_table:rt-01:malformed_route_entry" in summary.errors[0]
+
+    def test_net006_malformed_instance_consolidated_diagnostic(self):
+        """9. NET-006 error consolidation: Multiple malformed instances emit exactly 1 consolidated diagnostic."""
+        inst_data = build_collected_instance_data([
+            "bad_instance_str",
+            None,
+            {"state": "running"},
+            {
+                "instance_id": "i-valid-vulnerable",
+                "state": "running",
+                "metadata_options": {"http_tokens": "optional", "http_endpoint": "enabled"},
+            },
+        ])
+        summary = ExecutionSummary()
+        findings = NetworkIMDSv2Rule().evaluate(inst_data, execution_summary=summary)
+
+        assert len(findings) == 1
+        assert findings[0].resource_id == "arn:aws:ec2:us-east-1::instance/i-valid-vulnerable"
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 1
+        assert "NET-006: 3 item(s) could not be fully assessed" in summary.errors[0]
+
+    def test_cli_network_sync_transfers_collector_errors(self):
+        """10. Collector sync: _sync_collector_status transfers non-fatal network errors and marks ScanStatus.PARTIAL."""
+        summary = ExecutionSummary()
+        collected_data = {
+            "status": "PARTIAL",
+            "errors": ["ec2:DescribeSecurityGroups failed: RequestLimitExceeded"],
+        }
+
+        _sync_collector_status("network", collected_data, summary)
+        assert summary.status == ScanStatus.PARTIAL
+        assert len(summary.errors) == 1
+        assert summary.errors[0] == "ec2:DescribeSecurityGroups failed: RequestLimitExceeded"
+
+        # Deduplication check: repeated sync does not duplicate identical error
+        _sync_collector_status("network", collected_data, summary)
+        assert len(summary.errors) == 1
+
+    def test_collector_errors_do_not_fail_unrelated_clean_rules(self):
+        """11. Counter separation: Pre-existing collector errors in summary do not fail an unrelated clean rule."""
+        summary = ExecutionSummary()
+        _sync_collector_status("network", {"status": "PARTIAL", "errors": ["ec2:DescribeSubnets failed: Timeout"]}, summary)
+
+        clean_rule = NetworkSSHExposureRule()
+        clean_data = build_collected_sg_data([build_security_group(inbound_rules=[])])
+
+        self._evaluate_rule_via_cli(clean_rule, clean_data, summary)
+
+        assert summary.total_checks == 1
+        assert summary.successful_checks == 1
+        assert summary.failed_checks == 0
+        assert summary.status == ScanStatus.PARTIAL  # Upstream PARTIAL preserved
+        assert len(summary.errors) == 1
+
+    def test_all_eight_clean_rules_via_cli_counted_successful(self):
+        """12. Full domain success: All eight clean network rules evaluate to 8 successful checks through CLI fallback."""
+        summary = ExecutionSummary()
+        clean_sg = build_collected_sg_data([build_security_group(inbound_rules=[], outbound_rules=[])])
+        clean_inst = build_collected_instance_data([{
+            "instance_id": "i-123",
+            "state": "running",
+            "metadata_options": {"http_tokens": "required", "http_endpoint": "enabled", "http_put_response_hop_limit": 1},
+        }])
+        clean_nacl = build_collected_nacl_data([{
+            "nacl_id": "acl-123",
+            "vpc_id": "vpc-1",
+            "associated_subnet_ids": [],
+            "ingress_rules": [],
+        }])
+        clean_ec2 = build_exposure_setup(sg_inbound_rules=[])
+
+        rules_and_data = [
+            (NetworkSSHExposureRule(), clean_sg),
+            (NetworkRDPExposureRule(), clean_sg),
+            (NetworkAllTrafficRule(), clean_sg),
+            (NetworkSensitivePortsRule(), clean_sg),
+            (NetworkEC2ExposureRule(), clean_ec2),
+            (NetworkIMDSv2Rule(), clean_inst),
+            (NetworkUnrestrictedEgressRule(), clean_sg),
+            (NetworkBroadNaclRule(), clean_nacl),
+        ]
+
+        for rule, data in rules_and_data:
+            self._evaluate_rule_via_cli(rule, data, summary)
+
+        assert summary.total_checks == 8
+        assert summary.successful_checks == 8
+        assert summary.failed_checks == 0
+        assert summary.status == ScanStatus.COMPLETE
+        assert summary.errors == []
 
 
