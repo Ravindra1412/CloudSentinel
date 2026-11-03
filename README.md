@@ -1,524 +1,805 @@
 # CloudSentinel — AWS Cloud Security Posture Analyzer
 
-A defensive, read-only cloud security posture analyzer engineered in Python and `boto3`. CloudSentinel discovers and assesses AWS configurations across Identity and Access Management (IAM), Amazon S3 storage, AWS CloudTrail audit logging, and VPC network perimeters, identifying critical misconfigurations and generating evidence-based security findings mapped to industry benchmarks.
+A modular, defensive Cloud Security Posture Management (CSPM) engine engineered in Python and `boto3`. CloudSentinel evaluates AWS cloud environments across Identity and Access Management (IAM), Amazon S3 storage, AWS CloudTrail audit logging, and Amazon VPC networking against industry benchmarks (including the CIS AWS Foundations Benchmark).
+
+CloudSentinel features an advanced multi-layer network exposure correlation engine (`NET-005`) that combines route table Longest-Prefix-Match (LPM) routing, Internet Gateway connectivity, stateful Security Groups, and stateless bidirectional Network ACLs to distinguish potential public compute exposure from isolated perimeter configurations.
 
 ---
 
-## 1. Introduction
+## Table of Contents
 
-Securing cloud infrastructure requires continuous, rigorous auditing of control-plane configurations and network boundaries. In real-world AWS environments, security posture degradation commonly stems from systemic misconfigurations:
-- Publicly accessible object storage containing sensitive assets.
-- Unhardened root accounts lacking Multi-Factor Authentication (MFA) or retaining active access keys.
-- Inactive or fragmented CloudTrail audit trails that fail to record administrative activity across all active regions.
-- Permissive Security Groups and Network ACLs that inadvertently expose compute workloads to the public internet.
-
-Traditional security scanning often relies on siloed, single-layer inspections. For example, flagging a Security Group simply because port 22 is open to `0.0.0.0/0` frequently generates false positives if the associated instance is stopped, resides in an isolated private subnet without an Internet Gateway route, or is shielded by an upstream Network ACL. Such alert fatigue diminishes the actionable value of security assessments.
-
-**CloudSentinel** addresses this challenge through evidence-based, multi-layer security analysis. It does not simply flag isolated attributes; it evaluates the contextual relationships between infrastructure components. Specifically, its VPC network assessment engine correlates instance lifecycle states, public addressing, route table Longest-Prefix-Match (LPM) routing, stateful Security Groups, and stateless bidirectional Network ACLs to definitively prove whether a workload is reachable from the public internet.
-
-> **Read-Only Defensive Guarantee:**  
-> CloudSentinel is strictly an analytical assessment engine. It contains zero code for resource creation, modification, or deletion. All operations are non-destructive and perform in-memory evaluation over data collected via read-only AWS APIs.
-
----
-
-## 2. Project Objectives
-
-- **Automated Resource Discovery:** Query AWS APIs across configured accounts and regions using strictly read-only AWS SDK (`boto3`) calls.
-- **Multi-Service Security Auditing:** Assess configurations across Amazon S3, AWS IAM, AWS CloudTrail, and Amazon VPC against established security best practices.
-- **Multi-Layer Network Path Correlation:** Eliminate false positives in EC2 exposure detection by mathematically correlating route table LPM, Internet Gateways, Security Groups, and bidirectional Network ACLs.
-- **Evidence-Based Findings:** Provide concrete technical proof (e.g., exact port intervals, client CIDRs, policy statements, and route targets) in every finding rather than arbitrary pass/fail indicators.
-- **Contextual Severity Assignment:** Assign deterministic severity ratings (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, `INFO`) based on verifiable risk exposure (e.g., administrative database ports vs. standard web ports).
-- **Actionable Remediation Guidance:** Supply precise remediation instructions and AWS CLI commands for every detected vulnerability.
-- **Defensive Error & Limitation Propagation:** Explicitly track API access denials, regional throttling, and uncollected evidence using `ScanStatus.PARTIAL`, ensuring an incomplete scan is never misrepresented as a clean bill of health.
-
----
-
-## 3. Key Features
-
-- **Amazon S3 Security Posture:**
-  - Evaluates dual-layer Public Access Block (PAB) settings across account and bucket scopes (CIS 2.1.4).
-  - Audits explicit default server-side encryption configurations (SSE-S3 / SSE-KMS).
-  - Checks for in-transit TLS/HTTPS enforcement via bucket policy conditions (CIS 2.1.1).
-- **AWS IAM Governance:**
-  - Detects missing Multi-Factor Authentication (MFA) on the AWS root account (CIS 1.5).
-  - Flags active programmatic access keys on the root account (CIS 1.4).
-  - Identifies direct policy attachments on IAM users, enforcing group-based access inheritance (CIS 1.15).
-  - Flags overly permissive administrative wildcard grants (`*:*`) in identity policies (CIS 1.16).
-- **AWS CloudTrail Audit Logging:**
-  - Evaluates multi-Region trail coverage recording management events across 100% of enabled regions using a formal 3-state qualification model (`QUALIFIED`, `DISQUALIFIED`, `INDETERMINATE`) (CIS 3.1).
-  - Audits log file integrity validation to detect log tampering (CIS 3.2).
-  - Verifies integration with Amazon CloudWatch Logs for real-time alerting (CIS 3.4).
-  - Verifies encryption at rest using Customer-Managed KMS Keys (CMKs) (CIS 3.7).
-- **Amazon VPC & Network Perimeter Security:**
-  - Detects public ingress to remote management ports: SSH (TCP 22) and RDP (TCP 3389).
-  - Detects unrestricted all-traffic and full-port ingress rules (`0-65535` / protocol `-1`).
-  - Audits exposure of 16+ sensitive database, directory, and cache service ports (e.g., MySQL 3306, PostgreSQL 5432, Redis 6379, MongoDB 27017, SMB 445).
-  - Detects unrestricted outbound egress rules (`NET-007`).
-  - Audits subnet Network ACL perimeters for unrestricted management ingress in ascending rule order (`NET-008`).
-  - Checks EC2 Instance Metadata Service Version 2 (IMDSv2) token enforcement to mitigate SSRF credential theft (`NET-006`).
-  - **NET-005 End-to-End Correlated EC2 Exposure:** Multi-layer mathematical path correlation combining public IPs, route table LPM, IGW attachments, stateful SGs, and stateless 2D NACL return paths.
-- **Reporting & Telemetry:**
-  - Formatted terminal console output with color-coded severity breakdowns and operational health warnings.
-  - Standardized JSON reporting conforming to CI/CD and SIEM ingestion specifications.
-- **Zero Live Network Calls in Testing:**
-  - 100% offline unit and integration test suite (recorded audit baseline of 571 passed tests across 17 test modules: 571 passed, 0 failed, 0 errors, 0 skipped) enforced by an active socket-blocking test guard.
-
-> **Command-Line Interface & Library:** CloudSentinel provides both a standalone Command-Line Interface (`cloudsentinel scan` or `python -m cloudsentinel scan`) and an importable Python security analysis library.
+- [1. Overview & Problem Statement](#1-overview--problem-statement)
+- [2. Key Features](#2-key-features)
+- [3. Security Coverage — 19 Implemented Rules](#3-security-coverage--19-implemented-rules)
+  - [A. Amazon S3 Storage Security](#a-amazon-s3-storage-security)
+  - [B. AWS Identity and Access Management (IAM)](#b-aws-identity-and-access-management-iam)
+  - [C. AWS CloudTrail Audit Logging](#c-aws-cloudtrail-audit-logging)
+  - [D. Amazon VPC & Network Security](#d-amazon-vpc--network-security)
+- [4. Technology Stack](#4-technology-stack)
+- [5. System Architecture](#5-system-architecture)
+- [6. Scan Execution Lifecycle](#6-scan-execution-lifecycle)
+- [7. Security Rule Evaluation & Accounting Workflow](#7-security-rule-evaluation--accounting-workflow)
+- [8. Deep Dive: NET-005 Multi-Layer EC2 Exposure Analysis](#8-deep-dive-net-005-multi-layer-ec2-exposure-analysis)
+  - [Why Single-Layer Checking Fails](#why-single-layer-checking-fails)
+  - [Eight-Stage Network Exposure Assessment](#eight-stage-network-exposure-assessment)
+  - [Continuous Port Interval Evaluation](#continuous-port-interval-evaluation)
+  - [Scope Boundaries & Operational Limitations](#scope-boundaries--operational-limitations)
+- [9. Project Directory Structure](#9-project-directory-structure)
+- [10. Module Relationships](#10-module-relationships)
+- [11. Installation & Development Setup](#11-installation--development-setup)
+- [12. AWS Configuration & IAM Permissions](#12-aws-configuration--iam-permissions)
+- [13. CLI Usage & Execution Examples](#13-cli-usage--execution-examples)
+- [14. Understanding Scan Results & Exit Codes](#14-understanding-scan-results--exit-codes)
+  - [Finding Schema](#finding-schema)
+  - [Execution Summary & Accounting](#execution-summary--accounting)
+  - [Standardized CLI Exit Codes](#standardized-cli-exit-codes)
+- [15. Automated Testing Architecture](#15-automated-testing-architecture)
+- [16. Security Design & Operational Boundaries](#16-security-design--operational-boundaries)
+- [17. Documentation & Development Roadmap](#17-documentation--development-roadmap)
+- [18. Author & Project Information](#18-author--project-information)
 
 ---
 
-## 4. Architecture
+## 1. Overview & Problem Statement
 
-CloudSentinel follows a modular, pipeline-oriented architecture designed to decouple credential acquisition, resource data collection, mathematical security evaluation, and report serialization.
+In modern cloud computing, misconfigurations represent the leading cause of security breaches and compliance violations. Under the **AWS Shared Responsibility Model**:
+- **AWS is responsible for security *OF* the cloud** (physical facilities, hardware hypervisors, and core utility infrastructure).
+- **The Customer is responsible for security *IN* the cloud** (customer data, IAM credentials, access control policies, firewall rules, and operating systems).
 
-```mermaid
-flowchart TD
-    subgraph Auth["1. Authentication & Session"]
-        SM["SessionManager (session.py)"]
-        STS["AWS STS Caller Identity Verification"]
-        SM --> STS
-    end
+Common cloud configuration mistakes include publicly exposed S3 buckets, root accounts lacking Multi-Factor Authentication (MFA), fragmented CloudTrail audit logs that fail to monitor all regions, and open management ports (SSH/RDP) on virtual firewalls.
 
-    subgraph Collection["2. Read-Only Resource Collectors"]
-        S3C["S3Collector (collectors/s3.py)"]
-        IAMC["IAMCollector (collectors/iam.py)"]
-        CTC["CloudTrailCollector (collectors/cloudtrail.py)"]
-        NETC["NetworkCollector (collectors/network.py)"]
-        SM --> S3C
-        SM --> IAMC
-        SM --> CTC
-        SM --> NETC
-    end
+### The Challenge: Single-Layer Alert Fatigue
+Traditional cloud auditing tools frequently evaluate security boundaries in isolation. For example, flagging a Security Group rule simply because it permits inbound TCP port 22 from `0.0.0.0/0` often generates **false positives**:
+- The associated EC2 instance may be stopped or terminated.
+- The instance may reside in a private subnet with no route to an Internet Gateway.
+- The instance may lack a public or Elastic IP address.
+- An upstream stateless Network ACL (NACL) may explicitly deny traffic on port 22 or drop return packets on client ephemeral ports.
 
-    subgraph Engine["3. Analysis & Correlation Engine"]
-        LPM["Route Table LPM Resolver"]
-        NACL2D["2D Stateless NACL Evaluator"]
-        CORR["Interval Traffic Correlator (evaluator.py)"]
-        NETC --> LPM
-        NETC --> NACL2D
-        LPM --> CORR
-        NACL2D --> CORR
-    end
+This single-layer approach creates noise and alert fatigue for security operations teams.
 
-    subgraph Rules["4. Security Rules (19 Checks)"]
-        RS3["S3 Rules (S3-001..003)"]
-        RIAM["IAM Rules (IAM-001..004)"]
-        RCT["CloudTrail Rules (CT-001..004)"]
-        RNET["Network Rules (NET-001..008)"]
-        S3C --> RS3
-        IAMC --> RIAM
-        CTC --> RCT
-        CORR --> RNET
-        NETC --> RNET
-    end
+### CloudSentinel's Solution
+**CloudSentinel** addresses this challenge through deterministic, evidence-based posture analysis. It connects to an AWS account, extracts factual control-plane configurations via read-only APIs, evaluates configurations against security best practices, and produces structured findings with actionable remediation steps. In the network domain, it correlates routing, gateways, firewalls, and addressing to evaluate potential end-to-end reachability.
 
-    subgraph Models["5. Findings & Execution Tracking"]
-        FINDINGS["Finding Dataclass (models/finding.py)"]
-        SUMMARY["ExecutionSummary (models/summary.py)"]
-        RS3 & RIAM & RCT & RNET --> FINDINGS
-        RS3 & RIAM & RCT & RNET --> SUMMARY
-    end
-
-    subgraph Reporting["6. Reporters"]
-        TERM["TerminalReporter (reporters/terminal.py)"]
-        JSONR["JsonReporter (reporters/json_reporter.py)"]
-        FINDINGS --> TERM & JSONR
-        SUMMARY --> TERM & JSONR
-    end
-```
-
-### Architectural Pipeline Components
-
-1. **Authentication (`cloudsentinel.session`):**  
-   The `SessionManager` utilizes the standard AWS credential provider chain (environment variables, AWS CLI profiles, or IAM assumed roles). It verifies caller identity via AWS STS (`GetCallerIdentity`) and generates service clients on demand while guaranteeing that credentials are never logged or stored.
-2. **Resource Collectors (`cloudsentinel.collectors`):**  
-   Independent collectors inherit from `BaseCollector`. Each collector targets a specific AWS domain, executes strictly read-only API calls (`get_*`, `list_*`, `describe_*`), manages API pagination, normalizes AWS responses into standard dictionaries, and catches API exceptions to avoid crashing the pipeline.
-3. **Network Evaluator (`cloudsentinel.rules.network.evaluator`):**  
-   An in-memory mathematical evaluation engine that implements route table Longest-Prefix-Match resolution, 2D stateless NACL segment intersection across CIDRs and port intervals, and cross-direction traffic correlation.
-4. **Security Rules (`cloudsentinel.rules`):**  
-   Domain-specific rule classes inheriting from `BaseRule`. Each rule evaluates collected data in memory, assigns justified severity ratings, and returns structured `Finding` objects.
-5. **Findings & Summary Models (`cloudsentinel.models`):**  
-   Strongly typed dataclasses providing standardized schema definitions. `Finding` encapsulates rule ID, affected resource ARN, severity, evidence dictionary, remediation steps, and CIS benchmark IDs. `ExecutionSummary` tracks check execution status, failed categories, and whether the scan was marked `ScanStatus.PARTIAL`.
-6. **Reporters (`cloudsentinel.reporters`):**  
-   Decoupled formatters that serialize findings and scan summaries into human-readable console terminal outputs or machine-readable JSON files.
+> **Read-Only Safety Guarantee:**
+> CloudSentinel is strictly a passive, non-destructive security auditing engine. It contains **zero** code for resource creation, configuration modification, state mutation, or resource deletion. All evaluations are performed in memory over data collected via read-only AWS APIs (`Get*`, `List*`, `Describe*`).
 
 ---
 
-## 5. Implemented Security Checks
+## 2. Key Features
 
-CloudSentinel implements **19 verified security checks** across 4 AWS domains.
+- **Modular Python Architecture:** Decoupled design separating authentication, read-only data collection, mathematical evaluation, domain data modeling, and reporting.
+- **Read-Only AWS Collection via `boto3`:** Programmed to invoke non-destructive AWS APIs (`Get*`, `List*`, `Describe*`), adhering to the principle of least privilege.
+- **Dual-Layer S3 Storage Auditing:** Audits account-wide and bucket-level Public Access Block (PAB) settings, default server-side encryption (SSE-S3 / SSE-KMS), and in-transit TLS transport policy enforcement.
+- **IAM Credential Hygiene & Policy Governance:** Detects missing root MFA, active root access keys, direct user policy attachments, and overly permissive administrative wildcard grants (`*:*`).
+- **CloudTrail Multi-Region Governance:** Implements a formal 3-state qualification model (`QUALIFIED`, `DISQUALIFIED`, `INDETERMINATE`) across all enabled AWS regions, log file integrity validation, CloudWatch Logs streaming, and KMS CMK encryption at rest.
+- **Perimeter & Network Security Auditing:** Flags unrestricted public access to SSH (22), RDP (3389), all-traffic rules (`-1`), 16+ sensitive database/management ports, unrestricted egress, and overly broad subnet Network ACLs.
+- **End-to-End EC2 Network Exposure Analysis (`NET-005`):** Correlates instance states, public IPv4/IPv6 addresses, route table Longest-Prefix-Match (LPM) targets, active Internet Gateways, stateful Security Groups, and stateless 2D NACL return paths.
+- **EC2 Instance Metadata Hardening (`NET-006`):** Audits EC2 IMDSv2 token requirements (`HttpTokens == 'required'`) to protect against Server-Side Request Forgery (SSRF) credential theft.
+- **Execution Tracking & Partial Scan Accounting:** Tracks check execution status (`ScanStatus.COMPLETE` vs. `ScanStatus.PARTIAL`) to prevent false-negative compliance claims when AWS permissions are restricted.
+- **Dual Reporting Engines:** Outputs formatted console tables with optional ANSI colors, or machine-readable JSON reports suitable for CI/CD pipelines and SIEM ingestion.
+- **Offline Test Isolation and Network Safeguards:** Comprehensive test suite of 727 automated tests designed to avoid live AWS interactions, leveraging mock credentials, `botocore.stub.Stubber`, and an active socket-blocking test fixture.
+
+---
+
+## 3. Security Coverage — 19 Implemented Rules
+
+CloudSentinel implements **19 verified security rules** across four AWS infrastructure domains. Every rule inherits from a common abstract base class ([`BaseRule`](cloudsentinel/rules/base.py)) and evaluates normalized in-memory configuration dictionaries.
 
 ### A. Amazon S3 Storage Security
 
-| Rule ID | Check Name | Detection Purpose | Important Technical Limitation |
+| Rule ID | Rule Class | Assessment Scope | Security Risk Identified |
 | :---: | :--- | :--- | :--- |
-| **S3-001** | `S3PublicAccessBlockRule` | Evaluates dual-layer Public Access Block (PAB) protection across account and bucket scopes (CIS 2.1.4). | Evaluates preventive configuration controls. Does not simulate active public HTTP reachability if bucket policies/ACLs are clean. Marks scan `PARTIAL` if account PAB is `AccessDenied`. |
-| **S3-002** | `S3DefaultEncryptionRule` | Checks whether an explicit default server-side encryption configuration (SSE-S3 or SSE-KMS) is configured. | AWS automatically applies SSE-S3 to new uploads since Jan 5, 2023. This rule checks explicit configuration for defense-in-depth and legacy pre-2023 objects; assigns `Severity.LOW`. |
-| **S3-003** | `S3SecureTransportRule` | Checks whether the bucket policy explicitly denies unencrypted HTTP requests (`aws:SecureTransport == false`) (CIS 2.1.1). | Inspects bucket policies only. Does not detect Organization Service Control Policies (SCPs) or VPC endpoint policies that may enforce TLS globally. |
+| **S3-001** | `S3PublicAccessBlockRule` | Evaluates account-level and bucket-level Public Access Block (PAB) configurations. | Accidental public exposure of object storage due to missing account-wide or bucket-specific access blocks (CIS AWS 2.1.4). |
+| **S3-002** | `S3DefaultEncryptionRule` | Checks whether explicit default server-side encryption (SSE-S3 or SSE-KMS) is configured on the bucket. | Unencrypted data at rest; defense-in-depth verification for legacy buckets created prior to automatic SSE-S3 enforcement. |
+| **S3-003** | `S3SecureTransportRule` | Audits bucket policies to confirm explicit denial of unencrypted HTTP requests (`aws:SecureTransport: false`). | Data interception, credential theft, and eavesdropping during transit over unencrypted cleartext HTTP (CIS AWS 2.1.1). |
 
 ### B. AWS Identity and Access Management (IAM)
 
-| Rule ID | Check Name | Detection Purpose | Important Technical Limitation |
+| Rule ID | Rule Class | Assessment Scope | Security Risk Identified |
 | :---: | :--- | :--- | :--- |
-| **IAM-001** | `IAMRootMFARule` | Checks whether Multi-Factor Authentication (MFA) is enabled on the AWS root account (CIS 1.5). | Relies on `iam:GetAccountSummary`. Does not inspect the physical strength or type of MFA device (virtual TOTP vs. hardware FIDO2 key). |
-| **IAM-002** | `IAMRootAccessKeyRule` | Checks whether active programmatic access keys exist for the AWS root account (CIS 1.4). | Reports the count of active root access keys from account summary. Does not identify individual key IDs or creation dates. |
-| **IAM-003** | `IAMUserGroupPermissionsRule` | Checks whether IAM users receive permissions directly via inline/attached policies rather than group inheritance (CIS 1.15). | Detects direct user policy attachments. Does not evaluate whether group policies themselves adhere to least privilege. |
-| **IAM-004** | `IAMAdminAccessRule` | Detects broad administrative wildcard policy statements (`Action: '*', Resource: '*', Effect: 'Allow'`) attached to identities (CIS 1.16). | Evaluates policy statement grants. Does **not** compute effective permissions (does not simulate SCPs, Permissions Boundaries, session policies, or explicit Deny statements). |
+| **IAM-001** | `IAMRootMFARule` | Queries account summary to check if Multi-Factor Authentication (MFA) is active on the root account. | Complete account takeover via compromised root credentials without secondary verification (CIS AWS 1.5). |
+| **IAM-002** | `IAMRootAccessKeyRule` | Queries account summary to verify that no active programmatic access keys exist for the root account. | Unrestricted, long-lived administrative API access susceptible to source code leaks and automated credential harvesting (CIS AWS 1.4). |
+| **IAM-003** | `IAMUserGroupPermissionsRule` | Audits IAM user identities to ensure policies are attached via groups rather than directly to individual users. | Permission sprawl, privilege creep, and administrative overhead resulting from inconsistent direct policy assignments (CIS AWS 1.15). |
+| **IAM-004** | `IAMAdminAccessRule` | Analyzes identity-based policies for full administrative wildcard statements (`Action: *`, `Resource: *`, `Effect: Allow`). | Violation of the principle of least privilege, enabling unmonitored lateral movement and unauthorized privilege escalation (CIS AWS 1.16). |
 
 ### C. AWS CloudTrail Audit Logging
 
-| Rule ID | Check Name | Detection Purpose | Important Technical Limitation |
+| Rule ID | Rule Class | Assessment Scope | Security Risk Identified |
 | :---: | :--- | :--- | :--- |
-| **CT-001** | `CloudTrailMultiRegionRule` | Evaluates whether CloudTrail has a multi-Region trail actively recording Read & Write management events across 100% of enabled regions (CIS 3.1). | Uses a formal 3-state qualification model (`QUALIFIED`, `DISQUALIFIED`, `INDETERMINATE`). When discovery is partial or permissions are denied, fails closed to `INDETERMINATE` without falsely assuming compliance. |
-| **CT-002** | `CloudTrailLogValidationRule` | Checks whether log file integrity validation is enabled across discovered trails to prevent unauthorized log tampering (CIS 3.2). | Inspects discovered trails. If regional discovery was partial, records an unassessed limitation and marks scan `PARTIAL`. Does not audit S3 digest file delivery. |
-| **CT-003** | `CloudTrailCloudWatchRule` | Verifies that CloudTrail trails are integrated with an Amazon CloudWatch Logs log group and delivery role for real-time monitoring (CIS 3.4). | Verifies configuration linkage. Does not verify whether the CloudWatch log stream is actively receiving events, log retention periods, or metric filter rules. |
-| **CT-004** | `CloudTrailKMSEncryptionRule` | Checks whether CloudTrail log files are encrypted at rest using a Customer-Managed KMS Key (CMK) (CIS 3.7). | If `kms:DescribeKey` returns `AccessDenied`, the key is treated as an unassessed limitation and recorded in the scan summary; it is never falsely reported as unencrypted. |
+| **CT-001** | `CloudTrailMultiRegionRule` | Evaluates whether at least one active multi-region trail records read/write management events across all enabled regions. | Blind spots in unmonitored AWS regions where adversary activity or unauthorized resource creation occurs undetected (CIS AWS 3.1). |
+| **CT-002** | `CloudTrailLogValidationRule` | Checks whether CloudTrail log file digest validation is enabled across discovered trails. | Undetected log tampering, log deletion, or audit record falsification following an infrastructure compromise (CIS AWS 3.2). |
+| **CT-003** | `CloudTrailCloudWatchRule` | Verifies that CloudTrail trails are actively configured to stream events to an Amazon CloudWatch Logs log group. | Delayed detection of high-risk security events without real-time metric filtering and automated security alarms (CIS AWS 3.4). |
+| **CT-004** | `CloudTrailKMSEncryptionRule` | Checks whether CloudTrail audit logs are encrypted at rest using a Customer-Managed KMS Key (CMK). | Inability to enforce independent key access policies, rotation requirements, and dual-authorization boundaries for audit logs (CIS AWS 3.7). |
 
 ### D. Amazon VPC & Network Security
 
-| Rule ID | Check Name | Detection Purpose | Important Technical Limitation |
+| Rule ID | Rule Class | Assessment Scope | Security Risk Identified |
 | :---: | :--- | :--- | :--- |
-| **NET-001** | `NetworkSSHExposureRule` | Checks whether Security Groups allow unrestricted public ingress (`0.0.0.0/0` or `::/0`) to SSH port TCP 22. | Evaluates Security Group configuration at rest. Does not verify whether associated EC2 instances are running or routable. |
-| **NET-002** | `NetworkRDPExposureRule` | Checks whether Security Groups allow unrestricted public ingress (`0.0.0.0/0` or `::/0`) to RDP port TCP 3389. | Evaluates Security Group configuration at rest. |
-| **NET-003** | `NetworkAllTrafficRule` | Detects Security Groups allowing unrestricted public ingress across all protocols (`protocol == -1`) or complete port ranges (`0-65535`). | Detects complete perimeter bypass rules. Does not flag wide but bounded sub-ranges (e.g. 1000–5000), which are evaluated by NET-004/NET-005. |
-| **NET-004** | `NetworkSensitivePortsRule` | Checks whether Security Groups allow public ingress to known database, directory, and cache ports (e.g., MySQL 3306, Postgres 5432, Redis 6379, MongoDB 27017, SMB 445). | Matches against `SENSITIVE_PORT_REGISTRY`. Excludes port 22 (NET-001) and port 3389 (NET-002) to prevent duplicate findings. Does not check if services are listening. |
-| **NET-005** | `NetworkEC2ExposureRule` | Evaluates running EC2 instances directly exposed to the public internet across all network layers simultaneously. | Evaluates VPC perimeter up to the ENI boundary. Does not inspect in-guest OS firewalls (`iptables`, Windows Firewall) or process listening state. Granular flow evidence capped at 50 records. Protocol `-1` expands to TCP and UDP. |
-| **NET-006** | `NetworkIMDSv2Rule` | Checks whether EC2 instances enforce IMDSv2 (`HttpTokens == 'required'`) to protect against SSRF-based metadata credential theft (CIS 5.5). | Control-plane metadata configuration check. Does not determine whether hosted applications actually make IMDS API calls. |
-| **NET-007** | `NetworkUnrestrictedEgressRule` | Identifies Security Groups configured with unrestricted outbound internet egress (`0.0.0.0/0` or `::/0`) across all ports/protocols (`Severity.INFO`). | Informational check. AWS Security Groups are stateful; return traffic from authorized inbound sessions is unaffected by outbound egress rules. |
-| **NET-008** | `NetworkBroadNaclRule` | Checks whether subnet Network ACLs allow unrestricted inbound access (`0.0.0.0/0`) to remote management ports 22/3389 in rule order (CIS 5.1). | Subnet perimeter check. Evaluates NACL ingress rules in ascending numerical order, respecting first-match deny rules. Does not evaluate bidirectional cross-direction flow correlation (handled by NET-005). |
+| **NET-001** | `NetworkSSHExposureRule` | Checks if Security Groups allow unrestricted inbound access (`0.0.0.0/0` or `::/0`) to SSH port TCP 22. | Automated brute-force attacks, credential stuffing, and remote administrative exploitation of Linux compute instances. |
+| **NET-002** | `NetworkRDPExposureRule` | Checks if Security Groups allow unrestricted inbound access (`0.0.0.0/0` or `::/0`) to RDP port TCP 3389. | Remote Desktop Protocol attacks, ransomware deployment, and credential stuffing targeting Windows workloads. |
+| **NET-003** | `NetworkAllTrafficRule` | Detects Security Groups allowing unrestricted inbound access across all protocols (`protocol: -1`) or complete port ranges (`0-65535`). | Total virtual perimeter bypass, exposing all running instance network listeners to the public internet. |
+| **NET-004** | `NetworkSensitivePortsRule` | Checks Security Groups for public ingress to 16+ known database, directory, and cache ports (e.g. 3306, 5432, 6379, 27017, 445). | Database exposure, unauthenticated cache access, directory exploitation, and remote data exfiltration. |
+| **NET-005** | `NetworkEC2ExposureRule` | Correlates instance states, public IPs, route table LPM routes, Internet Gateways, Security Groups, and bidirectional NACL return paths. | Identifies EC2 instances with configurations indicating potential bidirectional public internet reachability across routing, gateways, security groups, and network ACLs. |
+| **NET-006** | `NetworkIMDSv2Rule` | Checks whether EC2 instances require IMDSv2 tokens (`HttpTokens: required`) and restrict hop limits. | SSRF-based credential exfiltration allowing application vulnerabilities to steal attached EC2 IAM instance profile credentials (CIS AWS 5.5). |
+| **NET-007** | `NetworkUnrestrictedEgressRule` | Identifies Security Groups configured with unrestricted outbound internet egress (`0.0.0.0/0` or `::/0`) across all ports. | Uncontrolled outbound connectivity facilitating command-and-control (C2) beaconing and unmonitored data exfiltration. |
+| **NET-008** | `NetworkBroadNaclRule` | Evaluates subnet Network ACL ingress rules in ascending numerical order for overly permissive access to management ports (22/3389). | Overly broad subnet perimeter filtering undermining downstream defense-in-depth firewall controls (CIS AWS 5.1). |
 
 ---
 
-## 6. Special Network Assessment: NET-005 Correlated Exposure
+## 4. Technology Stack
 
-The `NET-005` rule (`NetworkEC2ExposureRule`) represents a significant engineering component of CloudSentinel. Rather than auditing network configuration in isolation, `NET-005` performs multi-layer cross-direction correlation to determine whether an EC2 instance can actually send and receive traffic to and from the public internet.
+| Technology | Purpose in Project | Implementation Details |
+| :--- | :--- | :--- |
+| **Python (>= 3.10)** | Core programming language | Developed and verified against Python 3.12.4. Leverages structural pattern matching, strict type annotations, and modern standard libraries. |
+| **`boto3` (>= 1.34.0)** | AWS Software Development Kit (SDK) | Used exclusively for read-only API interactions across S3, IAM, CloudTrail, EC2, STS, and KMS. |
+| **`botocore` (>= 1.34.0)** | Underlying AWS client library | Powers client initialization, error parsing (`ClientError`), and deterministic offline testing via `botocore.stub.Stubber`. |
+| **`ipaddress`** | Standard networking library | Standard Python library used for IPv4/IPv6 parsing, subnet intersection, RFC 1918 private space exclusion, and route table Longest-Prefix-Match resolution. |
+| **`dataclasses` & `enum`** | Domain modeling | Powers typed, self-validating data structures ([`Finding`](cloudsentinel/models/finding.py), [`ExecutionSummary`](cloudsentinel/models/summary.py), [`Severity`](cloudsentinel/models/finding.py), [`ScanStatus`](cloudsentinel/models/summary.py)). |
+| **`argparse`** | CLI parsing & command routing | Implemented in [`cloudsentinel/cli.py`](cloudsentinel/cli.py) with customized error handling to map invalid CLI usage to standardized exit code 4. |
+| **`pytest` (>= 8.0.0)** | Automated test framework | Development dependency executing 727 automated unit, integration, and CLI orchestration tests. |
+| **ANSI Terminal Formatter** | Console reporting | Custom terminal reporter ([`cloudsentinel/reporters/terminal.py`](cloudsentinel/reporters/terminal.py)) producing human-readable ASCII tables with optional color highlighting. |
+| **Structured JSON** | Machine reporting | Custom JSON serializer ([`cloudsentinel/reporters/json_reporter.py`](cloudsentinel/reporters/json_reporter.py)) producing standardized schemas for SIEM ingestion and CI/CD pipelines. |
 
+---
+
+## 5. System Architecture
+
+CloudSentinel follows a decoupled pipeline architecture. The diagram below illustrates how configuration requests move through the system:
+
+```mermaid
+flowchart TD
+    subgraph AuthLayer["1. Authentication & Session Management"]
+        CLI["CLI Entrypoint (cli.py)"] --> SM["SessionManager (session.py)"]
+        SM --> STS["AWS STS: sts:GetCallerIdentity"]
+        STS --> CID["CallerIdentity (account_id, arn)"]
+    end
+
+    subgraph CollectionLayer["2. Read-Only Resource Collectors"]
+        CID --> S3C["S3Collector (collectors/s3.py)"]
+        CID --> IAMC["IAMCollector (collectors/iam.py)"]
+        CID --> CTC["CloudTrailCollector (collectors/cloudtrail.py)"]
+        CID --> NETC["NetworkCollector (collectors/network.py)"]
+    end
+
+    subgraph CorrelationLayer["3. Mathematical Network Correlation"]
+        NETC --> EVAL["evaluator.py (LPM Router & 2D NACL Evaluator)"]
+    end
+
+    subgraph RulesLayer["4. Security Rule Evaluation (19 Rules)"]
+        S3C --> RS3["S3 Rules (S3-001 .. S3-003)"]
+        IAMC --> RIAM["IAM Rules (IAM-001 .. IAM-004)"]
+        CTC --> RCT["CloudTrail Rules (CT-001 .. CT-004)"]
+        EVAL --> RNET["Network Rules (NET-001 .. NET-008)"]
+        NETC --> RNET
+    end
+
+    subgraph ModelLayer["5. Standardized Models & Execution Tracking"]
+        RS3 & RIAM & RCT & RNET --> FIND["Finding Instances (models/finding.py)"]
+        RS3 & RIAM & RCT & RNET --> SUMM["ExecutionSummary (models/summary.py)"]
+        NETC & CTC & S3C & IAMC -.->|"Sync Errors / Limitations"| SUMM
+    end
+
+    subgraph ReportingLayer["6. Output Presentation & File Export"]
+        FIND --> DEDUP["Deduplication & Severity Sort (cli.py)"]
+        DEDUP --> TERM["TerminalReporter (reporters/terminal.py)"]
+        DEDUP --> JSONR["JsonReporter (reporters/json_reporter.py)"]
+        SUMM --> TERM
+        SUMM --> JSONR
+    end
 ```
-       [ Public Client: 0.0.0.0/0 or ::/0 ]
-                       │
-                       ▼
-        [ Internet Gateway: Attached & Available ]
-                       │
-                       ▼
-        [ Route Table LPM: 0.0.0.0/0 -> igw-xxxx ]
-                       │
-                       ▼
-      [ Subnet Inbound NACL: 2D Port/CIDR Match ]
-                       │
-                       ▼
-     [ Stateful Security Group Ingress: Permitted ]
-                       │
-                       ▼
-         [ Elastic Network Interface (ENI) ]
-             (Public IPv4 / EIP / Global IPv6)
-                       │
-                       ▼
-    [ Subnet Outbound NACL: Return Path Ephemeral ]
-             (Ephemeral Ports: 1024-65535)
-                       │
-                       ▼
-            [ Public Internet Return ]
+
+### Layer Descriptions
+
+1. **Authentication Layer (`cloudsentinel.session`):** The `SessionManager` utilizes the standard AWS credential chain. Before initiating a scan, it validates credentials via `sts:GetCallerIdentity` to retrieve caller identity attributes (`Account`, `Arn`, and `UserId`), or raises typed exceptions (`MissingCredentialsError`, `AccessDeniedAuthError`).
+2. **Collection Layer (`cloudsentinel.collectors`):** Service-specific collectors inherit from `BaseCollector`. Collectors query AWS APIs using strictly read-only calls, manage pagination, and normalize raw API responses into structured Python dictionaries.
+3. **Correlation Layer (`cloudsentinel.rules.network.evaluator`):** An in-memory evaluation engine that resolves route table Longest-Prefix-Match rules, performs 2D interval intersections across CIDRs and port ranges, and checks bidirectional packet flow.
+4. **Security Rules Layer (`cloudsentinel.rules`):** Domain rules inherit from `BaseRule`. Rules evaluate normalized topologies in memory, assign deterministic severity ratings, and return structured findings.
+5. **Model Layer (`cloudsentinel.models`):** Strongly typed dataclasses. `Finding` encapsulates rule ID, resource ARN, severity, evidence, remediation, and CIS benchmarks. `ExecutionSummary` records total, successful, failed, and skipped checks alongside scan completeness status (`COMPLETE` or `PARTIAL`).
+6. **Reporting Layer (`cloudsentinel.reporters`):** Decoupled formatters that serialize findings and execution statistics into human-readable console tables or machine-readable JSON documents.
+
+---
+
+## 6. Scan Execution Lifecycle
+
+The following diagram details the end-to-end execution lifecycle of a `cloudsentinel scan` command from invocation to exit code:
+
+```mermaid
+flowchart TD
+    START(["User executes 'cloudsentinel scan'"]) --> PARSE["CLI: parse_args() & validate_args()"]
+
+    PARSE -- "Invalid Flags / Domain" --> EXIT4["Exit Code 4 (EXIT_INVALID_ARGS)"]
+    PARSE -- Valid Arguments --> INIT_SM["SessionManager: Initialize Boto3 Session"]
+
+    INIT_SM --> VERIFY_STS["SessionManager: verify_caller_identity()"]
+    VERIFY_STS -- "Auth Denied / No Credentials" --> EXIT3["Exit Code 3 (EXIT_AUTH_ERROR)"]
+
+    VERIFY_STS -- Authenticated --> LOOP_DOM["Iterate Requested Domains (s3, iam, cloudtrail, network)"]
+
+    LOOP_DOM --> COLL["Collector: collect()"]
+    COLL -- "Collector Failed (AccessDenied / Error)" --> RECORD_FAIL["Record Collector Failure & Skip Domain Rules"]
+    COLL -- Success --> SYNC_STAT["CLI: _sync_collector_status()"]
+
+    SYNC_STAT --> EVAL_RULES["Iterate Rules in Domain: invoke_rule()"]
+
+    EVAL_RULES -- "Rule Crashed" --> RECORD_ERR["Record Rule Error in ExecutionSummary"]
+    EVAL_RULES -- "Rule Evaluated" --> RECORD_CHK["Update ExecutionSummary Check Counts"]
+
+    RECORD_FAIL & RECORD_ERR & RECORD_CHK --> MORE_DOM{"More Domains?"}
+    MORE_DOM -- Yes --> LOOP_DOM
+    MORE_DOM -- No --> DEDUP_SORT["Deduplicate & Sort Findings by Severity"]
+
+    DEDUP_SORT --> REPORT_FILE{"--report-file specified?"}
+    REPORT_FILE -- Yes --> WRITE_JSON["JsonReporter: save_report()"]
+    WRITE_JSON -- "I/O Disk Error" --> EXIT5["Exit Code 5 (EXIT_RUNTIME_ERROR)"]
+    WRITE_JSON -- Success --> OUTPUT_DISP
+    REPORT_FILE -- No --> OUTPUT_DISP["Emit Output: Terminal / JSON stdout"]
+
+    OUTPUT_DISP --> RESOLVE_EXIT{"Resolve Exit Code Priority"}
+    RESOLVE_EXIT -- "summary.status == PARTIAL" --> EXIT2["Exit Code 2 (EXIT_PARTIAL_SCAN)"]
+    RESOLVE_EXIT -- "Findings > 0 and --fail-on-findings" --> EXIT1["Exit Code 1 (EXIT_SECURITY_FINDINGS)"]
+    RESOLVE_EXIT -- Clean Complete Scan --> EXIT0["Exit Code 0 (EXIT_SUCCESS)"]
 ```
 
-### The 7-Step Correlated Exposure Pipeline
+---
 
-To generate a confirmed public exposure finding, an EC2 instance must satisfy all of the following conditions simultaneously:
+## 7. Security Rule Evaluation & Accounting Workflow
 
-1. **Instance Lifecycle Filter:** The instance must be in the `running` state. Stopped, stopping, or terminated instances cannot process network packets.
-2. **Public Addressing Validation:** The attached Elastic Network Interface (ENI) must possess a valid, globally routable address:
-   - Public IPv4 address or Elastic IP (validated via `is_publicly_routable_ipv4` to exclude private RFC 1918, loopback, link-local, multicast, documentation RFC 5737, and reserved blocks).
-   - Globally routable IPv6 address (validated to reside strictly within `2000::/3`, excluding ULA `fc00::/7`, link-local `fe80::/10`, documentation RFC 3849, and special-purpose prefixes).
-3. **Subnet Route Table Longest-Prefix-Match (LPM):** The subnet's associated route table must contain an active default route (`0.0.0.0/0` or `::/0`) or destination route whose winning LPM target resolves to an attached Internet Gateway. If more specific local routes, blackhole routes, or NAT Gateways win the LPM resolution, the candidate public traffic is excluded.
-4. **Internet Gateway Attachment State:** The target Internet Gateway must exist and be in the `available` state attached to the instance's VPC.
-5. **Stateful Security Group Ingress:** At least one Security Group attached to the ENI must contain an inbound rule permitting ingress on the service port from public client CIDRs (`0.0.0.0/0`, `::/0`, or specific globally routable public subnets).
-6. **Stateless 2D Network ACL Ingress:** The subnet's inbound Network ACL must permit traffic on the candidate port interval from the client network. Evaluated in strict ascending numerical rule order (1 to 32766) with first-match semantics.
-7. **Stateless Network ACL Egress Return Path:** Because AWS Network ACLs are stateless, return response traffic must be permitted outbound. The subnet's outbound Network ACL must permit return traffic back to the client IP on the client ephemeral port range (`1024–65535`).
+CloudSentinel distinguishes between:
+1. **A Security Finding:** A successfully evaluated resource that violates a security rule (e.g. an S3 bucket lacking encryption).
+2. **A Clean Evaluation:** A successfully evaluated resource that satisfies all security controls (compliant).
+3. **A Partially Assessed Rule:** A rule that could not evaluate certain items due to missing evidence or permission denials.
+4. **An Execution Error:** An unexpected API or runtime error that interrupted scanning.
 
-### Continuous Port Intervals vs. Discrete Port Sampling
+```mermaid
+flowchart TD
+    DATA["Collected Domain Data (dict)"] --> DEF_VAL{"Defensive Evidence Validation<br/>(validate_*_evidence)"}
 
-Early implementations of network exposure analyzers commonly rely on discrete port sampling: extracting a list of known service ports (e.g. `[22, 80, 443]`) and evaluating whether any of those specific individual ports are allowed. 
+    DEF_VAL -- "Evidence Missing / Malformed" --> RECORD_PARTIAL["Record Unassessed Diagnostic<br/>Set summary.status = PARTIAL<br/>Mark Check as Failed/Skipped"]
 
-This approach introduces dangerous **false negatives**:
-- *Scenario:* A Security Group permits custom application port range TCP `5000–6000`.
-- The subnet Network ACL permits only TCP port `5500`.
-- Outbound Network ACLs permit ephemeral return traffic.
-- Under discrete port sampling, port `5500` is never tested because it is not in the predefined sample set, resulting in a false-negative assessment.
+    DEF_VAL -- "Evidence Well-Formed" --> RULE_EVAL["Rule Evaluation Logic (evaluate)"]
 
-**CloudSentinel's Interval-Aware Solution:**  
-CloudSentinel extracts the full continuous candidate interval `(cand_s, cand_e)` from the Security Group rule (e.g. `5000` to `6000`). It passes this interval into the 2D NACL evaluator (`evaluate_nacl_2d`), which mathematically intersects the Security Group interval with the Network ACL rule ranges. The evaluator returns the exact reachable sub-interval `[5500, 5500]`, successfully identifying port 5500 as reachable.
+    RULE_EVAL --> COND{"Configuration Non-Compliant?"}
+    COND -- Yes --> GEN_FIND["build_finding()<br/>Construct Finding with Evidence"]
+    COND -- No --> CLEAN["Compliant Resource<br/>(No Finding Generated)"]
 
-### Evidence Structure & Severity Resolution
+    GEN_FIND --> COLLECT_FIND["Append Finding to Rule Results"]
+    CLEAN --> CHK_ACC["CLI Check Accounting"]
+    COLLECT_FIND --> CHK_ACC
 
-Findings generated by `NET-005` provide comprehensive, deterministic evidence:
-- **`exposed_port_ranges`:** Consolidated multi-port intervals (`[[start, end], ...]`) where `start < end`, merged across contiguous and overlapping segments.
-- **`exposed_service_ports`:** Sorted list of distinct individual exposed ports, including single-port flows (`start == end`), range endpoints, and known sensitive or web ports found inside reachable ranges.
-- **`reachable_flows`:** Granular flow dictionaries preserving `address_family`, `protocol`, `service_port`, `service_port_end`, `client_network`, and `ephemeral_port_range` (capped at 50 records for report performance).
-- **Severity Resolution:**
-  - `Severity.HIGH`: If any exposed port matches `ADMIN_SENSITIVE_PORTS` (e.g., SSH 22, RDP 3389, MS SQL 1433, MySQL 3306, Postgres 5432, Redis 6379, MongoDB 27017).
-  - `Severity.MEDIUM`: If only standard web ports (`80, 443, 8080, 8443`) or custom non-administrative ports are reachable.
+    CHK_ACC --> ACC_CHECK{"Did Rule Record Errors?"}
+    ACC_CHECK -- "No Errors (Clean)" --> INCR_OK["summary.add_success()<br/>total_checks + 1, successful_checks + 1"]
+    ACC_CHECK -- "Errors Recorded" --> INCR_FAIL["summary.total_checks + 1<br/>summary.failed_checks + 1<br/>summary.status = PARTIAL"]
+
+    RECORD_PARTIAL --> FINALIZE["Finalize ExecutionSummary"]
+    INCR_OK --> FINALIZE
+    INCR_FAIL --> FINALIZE
+```
+
+> **Important Principle:** Missing evidence or an API `AccessDenied` error is **never** treated as proof that a resource is secure. When access is restricted, CloudSentinel records the error, flags the scan as `PARTIAL`, and returns Exit Code 2.
 
 ---
 
-## 7. Technology Stack
+## 8. Deep Dive: NET-005 Multi-Layer EC2 Exposure Analysis
 
-- **Core Language:** Python 3.10+ (tested on Python 3.12.4).
-- **AWS SDK:** `boto3` (>=1.34.0), `botocore` (>=1.34.0).
-- **Core Standard Libraries:**
-  - `ipaddress`: CIDR parsing, network intersection, and RFC exclusion filtering.
-  - `dataclasses`: Strongly typed domain models (`Finding`, `ExecutionSummary`).
-  - `enum`: Standardized severity and status enumerations.
-  - `json`: Report serialization and policy document normalization.
-- **Test Infrastructure:**
-  - `pytest` (>=8.0.0).
-  - `botocore.stub.Stubber`: Deterministic, offline AWS API mocking.
-  - Custom socket blocker (`tests/test_network_guard.py`): Enforces zero external network calls during testing.
-- **Packaging:** PEP 517 / PEP 621 build definition (`pyproject.toml`, `setuptools`).
+Located in [`cloudsentinel/rules/network/net_ec2_exposure.py`](cloudsentinel/rules/network/net_ec2_exposure.py).
+
+### Why Single-Layer Checking Fails
+Traditional security scanners commonly audit firewalls in isolation:
+*"Security Group `sg-01` allows port 80 from `0.0.0.0/0`, so instance `i-01` is publicly exposed!"*
+
+In real AWS environments, this is frequently **false**:
+- The instance may be in a private subnet with no route to an Internet Gateway.
+- The instance may lack a public IPv4 or Elastic IP address.
+- The subnet Network ACL may block inbound port 80.
+- The subnet Network ACL outbound rules may block return traffic on ephemeral ports (`1024-65535`).
+
+### Eight-Stage Network Exposure Assessment
+To identify configurations indicating potential public network reachability, `NET-005` evaluates whether all eight conditions are met simultaneously across the evaluated configuration stages:
+
+```mermaid
+flowchart TD
+    EC2["EC2 Instance"] --> L1{"1. Lifecycle State == 'running'?"}
+    L1 -- No --> P1["Compliant (Stopped/Terminated)"]
+    L1 -- Yes --> L2{"2. Public Addressing on ENI?<br/>(Public IPv4, Elastic IP, or Global IPv6)"}
+
+    L2 -- No --> P2["Compliant (Private IP Only)"]
+    L2 -- Yes --> L3{"3. Subnet Route Table LPM?<br/>(Winning LPM Target resolves to active IGW)"}
+
+    L3 -- No --> P3["Compliant (Private Subnet / NAT Route)"]
+    L3 -- Yes --> L4{"4. Internet Gateway Attached?<br/>(IGW State == 'available' in VPC)"}
+
+    L4 -- No --> P4["Compliant (Detached Gateway)"]
+    L4 -- Yes --> L5{"5. Stateful Security Group Ingress?<br/>(Permits public ingress on service port)"}
+
+    L5 -- No --> P5["Compliant (SG Drops Inbound Packets)"]
+    L5 -- Yes --> L6{"6. Stateless Inbound NACL?<br/>(Permits traffic on candidate port interval)"}
+
+    L6 -- No --> P6["Compliant (Inbound NACL Drops Packets)"]
+    L6 -- Yes --> L7{"7. Stateless Outbound NACL Return?<br/>(Permits return traffic on client ephemeral ports)"}
+
+    L7 -- No --> P7["Compliant (Outbound NACL Drops Return)"]
+    L7 -- Yes --> L8{"8. Exclude Non-Global CIDRs?<br/>(RFC 1918, Loopback, Link-Local, VPC Local)"}
+
+    L8 -- Internal Space --> P8["Compliant (Internal VPC Communication)"]
+    L8 -- Public Space --> VULN["POTENTIAL EXPOSURE IDENTIFIED<br/>Finding Generated (NET-005)"]
+```
+
+### Continuous Port Interval Evaluation
+Naive scanners often test discrete port samples (e.g., checking only ports `[22, 80, 443]`). This creates dangerous false negatives if a custom port (such as `5500`) is allowed by a Security Group rule covering range `5000–6000` and permitted by a NACL rule.
+
+**CloudSentinel's Interval-Aware Solution:**
+In [`cloudsentinel/rules/network/evaluator.py`](cloudsentinel/rules/network/evaluator.py), CloudSentinel extracts continuous candidate intervals `[start, end]` from Security Group rules and intersects them with Network ACL rules using a two-dimensional interval algorithm (`evaluate_nacl_2d`). The evaluator calculates the exact reachable sub-interval (e.g. `[5500, 5500]`), eliminating sampling blind spots.
+
+### Scope Boundaries & Operational Limitations
+- **Perimeter Boundary:** Evaluates network path up to the Elastic Network Interface (ENI). It does not inspect in-guest OS firewalls (`iptables`, `nftables`, Windows Defender Firewall).
+- **Process Listening State:** Does not verify whether an operating system process or daemon is actively listening on the exposed port.
+- **Protocol `-1` Expansion:** Security Group protocol `"-1"` (all traffic) expands into transport protocols TCP (`6`) and UDP (`17`). Non-transport protocols (ICMP, GRE, ESP) are excluded from bidirectional port interval correlation.
+- **Evidence Capping:** Granular flow records in `evidence["reachable_flows"]` are capped at 50 records per finding to maintain concise report sizes.
+- **Static Configuration Analysis:** NET-005 performs static analysis of AWS control-plane configurations. It identifies configurations indicating potential public network reachability based on routing tables, gateways, and firewall rules; it does not prove that an attacker can successfully connect to an active service, nor does it perform live packet injection or penetration testing.
 
 ---
 
-## 8. Project Structure
+## 9. Project Directory Structure
 
 ```text
-CloudSentil_Project/
+CloudSentinel/
 ├── .gitignore                          # Git ignore definitions
-├── pyproject.toml                      # Build metadata & pytest configuration
-├── requirements.txt                    # Project dependencies
-├── cloudsentinel/                      # Core package
-│   ├── __init__.py                     # Package metadata (__version__ = "0.1.0")
-│   ├── __main__.py                     # Module execution entry point (python -m cloudsentinel)
-│   ├── cli.py                          # CLI parser, orchestration & exit codes
-│   ├── session.py                      # AWS SessionManager & STS credential verification
-│   ├── collectors/                     # Read-only resource collectors
+├── pyproject.toml                      # PEP 517/621 project configuration & pytest settings
+├── requirements.txt                    # Project runtime & testing dependencies
+├── README.md                           # Main project documentation
+├── SECURITY.md                         # Security policy, credential invariants & disclosure
+├── CONTRIBUTING.md                     # Development guidelines & contribution policy
+│
+├── docs/                               # Architecture & technical documentation
+│   └── ARCHITECTURE.md                 # Complete technical architecture specification
+│
+├── cloudsentinel/                      # Core application package
+│   ├── __init__.py                     # Package version metadata (__version__ = "0.1.0")
+│   ├── __main__.py                     # Module execution entrypoint (python -m cloudsentinel)
+│   ├── cli.py                          # CLI argument parser, domain routing & scan orchestrator
+│   ├── session.py                      # SessionManager: AWS credentials, profiles & STS validation
+│   │
+│   ├── collectors/                     # Read-only AWS resource collectors
 │   │   ├── __init__.py
-│   │   ├── base.py                     # BaseCollector interface & exceptions
-│   │   ├── s3.py                       # S3 bucket & PAB collector
-│   │   ├── iam.py                      # IAM user, group, role, policy collector
-│   │   ├── cloudtrail.py               # CloudTrail multi-region collector
-│   │   └── network.py                  # VPC & EC2 network collector
-│   ├── models/                         # Domain models
+│   │   ├── base.py                     # BaseCollector abstract base class & CollectorError
+│   │   ├── s3.py                       # S3Collector: buckets, encryption, PAB, policies, ACLs
+│   │   ├── iam.py                      # IAMCollector: users, groups, roles, policy normalizer
+│   │   ├── cloudtrail.py               # CloudTrailCollector: multi-region trails, KMS, CloudWatch
+│   │   └── network.py                  # NetworkCollector: VPCs, subnets, EC2, ENIs, SGs, NACLs, routes
+│   │
+│   ├── models/                         # Domain models & execution tracking
 │   │   ├── __init__.py
-│   │   ├── finding.py                  # Finding model & Severity enum
-│   │   └── summary.py                  # ExecutionSummary & ScanStatus enum
-│   ├── reporters/                      # Output formatters
+│   │   ├── finding.py                  # Finding dataclass & Severity enum (CRITICAL..INFO)
+│   │   └── summary.py                  # ExecutionSummary dataclass & ScanStatus enum (COMPLETE/PARTIAL)
+│   │
+│   ├── reporters/                      # Output presentation & file serialization
 │   │   ├── __init__.py
-│   │   ├── terminal.py                 # Terminal ASCII reporter
-│   │   └── json_reporter.py            # Structured JSON reporter
-│   └── rules/                          # Security rules & evaluators
+│   │   ├── terminal.py                 # TerminalReporter: ASCII tables & ANSI color highlighting
+│   │   └── json_reporter.py            # JsonReporter: structured JSON export & atomic file writing
+│   │
+│   └── rules/                          # Security posture rules & mathematical evaluators
 │       ├── __init__.py
-│       ├── base.py                     # BaseRule abstract class
-│       ├── s3/                         # S3-001..S3-003 rules
-│       ├── iam/                        # IAM-001..IAM-004 rules
-│       ├── cloudtrail/                 # CT-001..CT-004 rules
-│       └── network/                    # NET-001..NET-008 rules & evaluator.py
-└── tests/                              # Automated test suite (571 tests across 17 modules)
+│       ├── base.py                     # BaseRule abstract base class
+│       ├── s3/                         # S3 Storage Security Rules
+│       │   ├── s3_public_access_block.py   # S3-001: Public Access Block verification
+│       │   ├── s3_default_encryption.py    # S3-002: Default server-side encryption (SSE)
+│       │   └── s3_secure_transport.py     # S3-003: In-transit TLS policy enforcement
+│       ├── iam/                        # IAM Governance Rules
+│       │   ├── iam_root_mfa.py             # IAM-001: Root account MFA verification
+│       │   ├── iam_root_access_key.py      # IAM-002: Root active access key check
+│       │   ├── iam_user_group_permissions.py # IAM-003: User group privilege inheritance
+│       │   └── iam_admin_access.py         # IAM-004: Wildcard admin access detection (*:*)
+│       ├── cloudtrail/                 # CloudTrail Audit Logging Rules
+│       │   ├── cloudtrail_multi_region.py  # CT-001: Multi-region active trail verification
+│       │   ├── cloudtrail_log_validation.py # CT-002: Log file digest validation
+│       │   ├── cloudtrail_cloudwatch.py    # CT-003: CloudWatch Logs real-time integration
+│       │   └── cloudtrail_kms_encryption.py # CT-004: Customer-managed KMS encryption at rest
+│       └── network/                    # VPC & EC2 Network Security Rules
+│           ├── common.py               # Shared network validation & defensive helpers
+│           ├── evaluator.py            # LPM route resolver & 2D NACL interval evaluator
+│           ├── net_ssh_exposure.py     # NET-001: Unrestricted SSH (port 22) ingress
+│           ├── net_rdp_exposure.py     # NET-002: Unrestricted RDP (port 3389) ingress
+│           ├── net_all_traffic.py      # NET-003: Unrestricted all-traffic ingress (-1)
+│           ├── net_sensitive_ports.py  # NET-004: Sensitive database & management ports
+│           ├── net_ec2_exposure.py     # NET-005: End-to-end correlated EC2 public exposure
+│           ├── net_imdsv2.py           # NET-006: IMDSv2 token & hop limit enforcement
+│           ├── net_unrestricted_egress.py # NET-007: Unrestricted outbound egress
+│           └── net_broad_nacl.py       # NET-008: Broad subnet Network ACL ingress rules
+│
+└── tests/                              # Automated test suite (727 tests across 17 modules)
     ├── __init__.py
-    ├── conftest.py                     # Pytest fixtures & mock helpers
-    ├── test_network_guard.py           # Socket blocker fixture (1 test)
-    ├── test_base_interfaces.py         # Base interfaces tests (10 tests)
-    ├── test_session.py                 # SessionManager tests (11 tests)
-    ├── test_finding_model.py           # Finding model tests (10 tests)
-    ├── test_reporters.py               # Reporter tests (10 tests)
-    ├── test_cli.py                     # CLI parser & orchestration tests (53 tests)
-    ├── test_s3_collector.py            # S3Collector tests (8 tests)
-    ├── test_s3_rules.py                # S3 rules tests (18 tests)
-    ├── test_iam_collector.py           # IAMCollector tests (19 tests)
-    ├── test_iam_rules.py               # IAM rules tests (24 tests)
-    ├── test_cloudtrail_collector.py    # CloudTrailCollector tests (40 tests)
-    ├── test_cloudtrail_rules.py        # CloudTrail rules tests (52 tests)
-    ├── test_network_collector.py       # NetworkCollector tests (52 tests)
-    ├── test_network_evaluator.py       # 2D NACL & LPM evaluator tests (40 tests)
-    ├── test_network_evaluator_intervals.py # Interval correlation tests (13 tests)
-    ├── test_network_rules.py           # Network rules tests (193 tests)
-    └── test_net_005_integration.py     # NET-005 integration suite (17 tests)
+    ├── conftest.py                     # Mock credentials & active socket-blocking fixture
+    ├── test_base_interfaces.py         # BaseCollector & BaseRule contract tests
+    ├── test_session.py                 # SessionManager & STS credential validation tests
+    ├── test_finding_model.py           # Finding model validation & serialization tests
+    ├── test_reporters.py               # Terminal & JSON reporter formatting tests
+    ├── test_cli.py                     # CLI argument parsing, domain routing & exit code tests
+    ├── test_s3_collector.py            # S3Collector mocked API tests
+    ├── test_s3_rules.py                # S3-001 through S3-003 security rule tests
+    ├── test_iam_collector.py           # IAMCollector & policy document normalization tests
+    ├── test_iam_rules.py               # IAM-001 through IAM-004 security rule tests
+    ├── test_cloudtrail_collector.py    # CloudTrailCollector multi-region discovery tests
+    ├── test_cloudtrail_rules.py        # CT-001 through CT-004 security rule tests
+    ├── test_network_collector.py       # NetworkCollector VPC topology tests
+    ├── test_network_evaluator.py       # LPM route resolution & 2D NACL evaluator tests
+    ├── test_network_evaluator_intervals.py # Continuous port interval correlation tests
+    ├── test_network_guard.py           # Socket blocker guard verification test
+    ├── test_network_rules.py           # NET-001 through NET-008 unit & reliability tests
+    └── test_net_005_integration.py     # NET-005 multi-layer network integration tests
 ```
 
 ---
 
-## 9. Installation and Development Setup
+## 10. Module Relationships
+
+The diagram below shows how the primary software modules interact:
+
+```mermaid
+flowchart LR
+    subgraph CLI_Module["CLI & Orchestration"]
+        CLI_PY["cloudsentinel.cli"]
+    end
+
+    subgraph Session_Module["Authentication"]
+        SESS_PY["cloudsentinel.session"]
+    end
+
+    subgraph Collectors_Module["Data Ingestion"]
+        BASE_COLL["collectors.base"]
+        S3_COLL["collectors.s3"]
+        IAM_COLL["collectors.iam"]
+        CT_COLL["collectors.cloudtrail"]
+        NET_COLL["collectors.network"]
+        BASE_COLL --> S3_COLL & IAM_COLL & CT_COLL & NET_COLL
+    end
+
+    subgraph Rules_Module["Security Analysis"]
+        BASE_RULE["rules.base"]
+        EVAL_PY["rules.network.evaluator"]
+        COMMON_PY["rules.network.common"]
+        S3_RULES["rules.s3.*"]
+        IAM_RULES["rules.iam.*"]
+        CT_RULES["rules.cloudtrail.*"]
+        NET_RULES["rules.network.*"]
+        BASE_RULE --> S3_RULES & IAM_RULES & CT_RULES & NET_RULES
+        EVAL_PY --> NET_RULES
+        COMMON_PY --> NET_RULES
+    end
+
+    subgraph Models_Module["Data Contracts"]
+        FINDING_PY["models.finding"]
+        SUMMARY_PY["models.summary"]
+    end
+
+    subgraph Reporters_Module["Output Formatting"]
+        TERM_PY["reporters.terminal"]
+        JSON_PY["reporters.json_reporter"]
+    end
+
+    CLI_PY --> SESS_PY
+    CLI_PY --> BASE_COLL
+    CLI_PY --> BASE_RULE
+    CLI_PY --> FINDING_PY & SUMMARY_PY
+    CLI_PY --> TERM_PY & JSON_PY
+    SESS_PY -.->|"Injects Boto3 Clients"| BASE_COLL
+    BASE_COLL -.->|"Provides Normalized Data"| BASE_RULE
+    BASE_RULE -.->|"Generates Findings"| FINDING_PY
+    BASE_RULE -.->|"Updates Accounting"| SUMMARY_PY
+```
+
+---
+
+## 11. Installation & Development Setup
 
 ### Prerequisites
-- Python 3.10 or higher.
-- AWS CLI configured with valid read-only credentials (e.g., using the AWS-managed `SecurityAudit` policy).
+- **Python 3.10 or higher** (verified on Python 3.12.4).
+- AWS CLI configured with valid credentials (or an active IAM role).
 
-### 1. Clone the Repository
-Clone the repository using HTTPS (requires GitHub authentication for authorized access to this private repository):
+### Step 1: Clone the Repository
 ```bash
 git clone https://github.com/Ravindra1412/CloudSentinel.git
 cd CloudSentinel
 ```
 
-### 2. Create and Activate a Virtual Environment
+### Step 2: Create a Virtual Environment
 ```bash
-# macOS/Linux:
-python3 -m venv .venv
-source .venv/bin/activate
-
 # Windows (PowerShell):
 python -m venv .venv
-.venv\Scripts\Activate.ps1
+
+# Linux / macOS:
+python3 -m venv .venv
 ```
 
-### 3. Install Dependencies and Package
-Install runtime and testing dependencies:
+### Step 3: Activate the Virtual Environment
+```bash
+# Windows (PowerShell):
+.venv\Scripts\Activate.ps1
+
+# Windows (Command Prompt):
+.venv\Scripts\activate.bat
+
+# Linux / macOS:
+source .venv/bin/activate
+```
+
+### Step 4: Install Dependencies
+Install runtime and testing dependencies from `requirements.txt`:
 ```bash
 pip install -r requirements.txt
 ```
 
-Optionally, install CloudSentinel in editable development mode to register the `cloudsentinel` console executable:
+Optionally install CloudSentinel in editable development mode to register the `cloudsentinel` console script:
 ```bash
 pip install -e .
 ```
 
+### Step 5: Verify the Installation
+```bash
+# Check version output:
+cloudsentinel --version
+# Expected: cloudsentinel 0.1.0
+
+# Or via Python module invocation:
+python -m cloudsentinel --version
+```
+
 ---
 
-## 10. Usage & Execution Modes
+## 12. AWS Configuration & IAM Permissions
 
-CloudSentinel can be executed through its standalone Command-Line Interface (CLI) or integrated programmatically as an importable Python library.
+CloudSentinel utilizes the standard AWS credential provider chain through `boto3`. It never prompts for plaintext keys or writes credentials to disk.
 
-### 10.1 Command-Line Interface (CLI)
+### Configuring Credentials
+Configure an AWS named profile using the official AWS CLI:
+```bash
+aws configure --profile audit-profile
+```
+You will be prompted for:
+- `AWS Access Key ID`
+- `AWS Secret Access Key`
+- `Default region name` (e.g., `us-east-1`)
+- `Default output format` (e.g., `json`)
 
-CloudSentinel provides a unified `scan` command accessible via the console executable or Python module:
+Alternatively, configure standard environment variables:
+```bash
+export AWS_ACCESS_KEY_ID="AKIA..."
+export AWS_SECRET_ACCESS_KEY="..."
+export AWS_DEFAULT_REGION="us-east-1"
+```
+
+### Recommended IAM Least-Privilege Policies
+CloudSentinel executes strictly read-only API calls. To maintain least-privilege security, AWS-managed policies such as **`SecurityAudit`** (`arn:aws:iam::aws:policy/SecurityAudit`) or **`ReadOnlyAccess`** serve as suggested starting points. However, attaching a managed policy does not guarantee that every CloudSentinel API call will succeed in all environments. Effective permissions in AWS depend on several factors, including:
+- Explicit `Deny` statements in identity-based or resource-based policies
+- AWS Organizations Service Control Policies (SCPs)
+- IAM Permissions Boundaries
+- Session policies on assumed roles
+- Target service availability and regional permissions
+
+If an API call is denied by policy, CloudSentinel records the limitation and flags the execution as `ScanStatus.PARTIAL` rather than failing silently.
+
+#### Required Read-Only AWS APIs
+
+| Service | Boto3 APIs Invoked by CloudSentinel |
+| :--- | :--- |
+| **AWS STS** | `sts:GetCallerIdentity` |
+| **Amazon S3** | `s3:ListAllMyBuckets`, `s3:GetBucketLocation`, `s3:GetBucketAcl`, `s3:GetBucketPolicy`, `s3:GetBucketPolicyStatus`, `s3:GetEncryptionConfiguration`, `s3:GetBucketPublicAccessBlock`, `s3control:GetPublicAccessBlock` |
+| **AWS IAM** | `iam:GetAccountSummary`, `iam:GetAccountAuthorizationDetails`, `iam:GetPolicy`, `iam:GetPolicyVersion` |
+| **AWS CloudTrail** | `ec2:DescribeRegions`, `cloudtrail:DescribeTrails`, `cloudtrail:GetTrailStatus`, `cloudtrail:GetEventSelectors`, `kms:DescribeKey` |
+| **Amazon EC2 / VPC** | `ec2:DescribeVpcs`, `ec2:DescribeSubnets`, `ec2:DescribeInstances`, `ec2:DescribeNetworkInterfaces`, `ec2:DescribeSecurityGroups`, `ec2:DescribeRouteTables`, `ec2:DescribeInternetGateways`, `ec2:DescribeNetworkAcls` |
+
+---
+
+## 13. CLI Usage & Execution Examples
+
+The CLI provides a unified `scan` command:
 
 ```bash
-# Invocation via installed console script:
 cloudsentinel scan [options]
-
-# Invocation via Python module:
+# Or:
 python -m cloudsentinel scan [options]
 ```
 
-#### CLI Command-Line Options
+### Supported CLI Options
+
 | Option | Short | Description | Default |
 | :--- | :---: | :--- | :--- |
-| `--help` | `-h` | Display command help and exit. | — |
+| `--help` | `-h` | Display help message and exit. | — |
 | `--version` | `-v` | Display program version (`0.1.0`) and exit. | — |
-| `--profile PROFILE` | `-p` | AWS named profile to use for credentials. | Default AWS profile |
+| `--profile PROFILE` | `-p` | AWS named profile from `~/.aws/credentials`. | Default profile |
 | `--region REGION` | `-r` | Target AWS region (e.g. `us-east-1`). Overrides profile default. | Profile / session default |
-| `--domain DOMAIN` | `-d` | Domain(s) to scan: `s3`, `iam`, `cloudtrail`, `network`, or `all`. Repeatable. | `all` |
+| `--domain DOMAIN` | `-d` | Domain(s) to scan: `s3`, `iam`, `cloudtrail`, `network`, `all`. Repeatable. | `all` |
 | `--output MODE` | `-o` | Output display mode: `terminal`, `json`, or `both`. | `terminal` |
 | `--report-file PATH` | — | File path to save structured JSON report (required when `-o both`). | None |
-| `--fail-on-findings` | — | Exit with return code `1` if any security findings are detected. | Disabled (`False`) |
-| `--no-color` | — | Disable ANSI color sequences in terminal output. | Disabled (`False`) |
+| `--fail-on-findings` | — | Exit with code `1` if any security findings are detected. | Disabled (`False`) |
+| `--no-color` | — | Disable ANSI color codes in terminal output. | Disabled (`False`) |
 
-#### CLI Invocation Examples
+### Practical Execution Examples
+
+#### 1. Full Account Scan (Terminal Output)
 ```bash
-# 1. Complete scan across all domains with terminal report:
 cloudsentinel scan
-
-# 2. Targeted scan of S3 and IAM using a specific AWS profile:
-cloudsentinel scan --profile audit-profile --domain s3 --domain iam
-
-# 3. Regional network assessment with JSON report written to disk:
-cloudsentinel scan --domain network --region us-east-1 --output both --report-file report.json
-
-# 4. Pure JSON stdout emission for piping into jq or downstream tooling:
-cloudsentinel scan --domain cloudtrail --output json | jq .
-
-# 5. CI/CD pipeline enforcement (exits code 1 if findings are detected):
-cloudsentinel scan --fail-on-findings
 ```
+Performs a full audit across S3, IAM, CloudTrail, and Network domains using default AWS credentials and outputs a formatted terminal report.
 
-#### CLI Standardized Exit Codes
-| Exit Code | Constant | Meaning |
-| :---: | :--- | :--- |
-| **`0`** | `EXIT_SUCCESS` | Clean scan completed without findings trigger, or `--help`/`--version`. |
-| **`1`** | `EXIT_SECURITY_FINDINGS` | Complete scan detected at least one finding and `--fail-on-findings` was set. |
-| **`2`** | `EXIT_PARTIAL_SCAN` | Scan completed with partial coverage (`ScanStatus.PARTIAL`). Precedes findings. |
-| **`3`** | `EXIT_AUTH_ERROR` | AWS authentication or STS identity verification failure. |
-| **`4`** | `EXIT_INVALID_ARGS` | Invalid CLI arguments, unknown flags, or domain validation error. |
-| **`5`** | `EXIT_RUNTIME_ERROR` | Fatal runtime error or report file I/O failure. |
-
-### 10.2 Programmatic Library Usage
-
-CloudSentinel components can also be imported directly into Python applications:
-
-```python
-from cloudsentinel.session import SessionManager
-from cloudsentinel.models.summary import ExecutionSummary
-from cloudsentinel.collectors.s3 import S3Collector
-from cloudsentinel.rules.s3 import S3PublicAccessBlockRule
-from cloudsentinel.reporters.terminal import TerminalReporter
-
-# 1. Initialize session using AWS profile or environment credentials
-session_mgr = SessionManager(profile_name="default", region_name="us-east-1")
-
-# 2. Collect AWS resource configuration (read-only)
-s3_collector = S3Collector(session_manager=session_mgr)
-collected_s3_data = s3_collector.collect()
-
-# 3. Initialize execution tracker and evaluate security rules
-summary = ExecutionSummary()
-pab_rule = S3PublicAccessBlockRule()
-findings = pab_rule.evaluate(collected_s3_data, execution_summary=summary)
-
-# 4. Generate report
-reporter = TerminalReporter(use_color=True)
-console_report = reporter.generate_report(
-    findings=findings,
-    account_id="123456789012",
-    region="us-east-1",
-    execution_summary=summary,
-)
-print(console_report)
-```
-
----
-
-## 11. Testing & Verification
-
-The CloudSentinel test suite consists of **571 automated tests** across 17 test modules (recorded audit baseline: 571 passed, 0 failed, 0 errors, 0 skipped) delivering comprehensive coverage across all collectors, evaluation algorithms, rules, reporters, and CLI scan orchestration.
-
-### Running Tests
-Execute the test suite from the project root using the active virtual environment:
-
+#### 2. Specific Profile and Targeted Domains
 ```bash
-python -m pytest tests/
+cloudsentinel scan --profile sec-audit -d s3 -d iam
+```
+Scans only the S3 and IAM domains using the `sec-audit` named profile.
+
+#### 3. Regional Network Scan with JSON Export
+```bash
+cloudsentinel scan -d network --region us-east-1 -o both --report-file network-report.json
+```
+Evaluates VPC network posture in `us-east-1`, displaying the terminal summary table while simultaneously writing the complete JSON report to `network-report.json`.
+
+#### 4. Pure JSON Output for Scripting & CI/CD
+```bash
+cloudsentinel scan -d cloudtrail -o json
+```
+Emits raw, structured JSON directly to standard output, suitable for piping into `jq` or external processors.
+
+#### 5. CI/CD Security Gating (Pull Request Enforcement)
+```bash
+cloudsentinel scan --fail-on-findings -o both --report-file audit.json
+```
+Exits with return code `1` if any security vulnerabilities are discovered, blocking pipeline progression if misconfigurations exist.
+
+---
+
+## 14. Understanding Scan Results & Exit Codes
+
+### Finding Schema
+
+The following illustrative example shows the structure of a serialized `Finding` dictionary produced by the analyzer:
+
+```json
+{
+  "rule_id": "NET-005",
+  "title": "EC2 Instance Directly Exposed to Internet via Correlated Network Path",
+  "service": "network",
+  "resource_id": "i-0123456789abcdef0",
+  "severity": "HIGH",
+  "description": "EC2 instance configuration indicates potential public internet reachability across evaluated network layers.",
+  "evidence": {
+    "instance_id": "i-0123456789abcdef0",
+    "public_ip": "54.210.10.20",
+    "route_table_id": "rtb-0a1b2c3d4e5f",
+    "internet_gateway_id": "igw-0123456789abcdef0",
+    "security_group_ids": ["sg-0a1b2c3d4e5f67890"],
+    "network_acl_id": "acl-0a1b2c3d4e5f67890",
+    "exposed_service_ports": [22],
+    "exposed_port_ranges": []
+  },
+  "remediation": "Restrict security group ingress or adjust subnet route tables.",
+  "cis_id": null,
+  "timestamp": "2026-11-03T20:40:58.123456+00:00"
+}
 ```
 
-### 100% Offline Test Safety
-All tests execute without establishing live connections to AWS:
-1. **AWS API Stubbing:** Tests use `botocore.stub.Stubber` to simulate API success payloads and error scenarios (such as `AccessDenied`, `NoSuchEntity`, and `ThrottlingException`).
-2. **Socket Guard (`tests/test_network_guard.py`):** An active pytest fixture monkeypatches `socket.socket.connect`. If any test attempts an external network connection, the call is intercepted and aborted with an exception, preventing unintended network traffic or test flakiness.
+#### Finding Fields
+- **`rule_id`**: Identifier of the security check (e.g. `S3-001`, `IAM-004`, `NET-005`).
+- **`title`**: Human-readable title of the security check.
+- **`service`**: Lowercase AWS service name (`s3`, `iam`, `cloudtrail`, `network`).
+- **`resource_id`**: Unique ARN or resource identifier of the affected entity.
+- **`severity`**: Strongly typed severity rating (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, `INFO`).
+- **`description`**: Explanation of the evaluated control and security context.
+- **`evidence`**: Concrete configuration data proving why the rule flagged the resource.
+- **`remediation`**: Actionable guidance or AWS CLI commands to remediate the risk.
+- **`cis_id`**: Associated CIS AWS Foundations Benchmark control ID, if applicable.
+- **`timestamp`**: ISO 8601 UTC timestamp of detection.
+
+### Execution Summary & Accounting
+Every scan tracks execution statistics in [`ExecutionSummary`](cloudsentinel/models/summary.py):
+- **`total_checks`**: Total number of checks evaluated or attempted.
+- **`successful_checks`**: Checks that evaluated to completion without API or permission errors.
+- **`failed_checks`**: Checks that could not evaluate due to API errors, permission denials, or malformed data.
+- **`skipped_checks`**: Checks skipped due to missing prerequisites (e.g., collector initialization failure).
+- **`status`**: Overall status: `ScanStatus.COMPLETE` (all checks ran cleanly) or `ScanStatus.PARTIAL` (one or more checks encountered errors).
+- **`errors`**: Detailed list of diagnostic messages recording operational failures.
+
+### Standardized CLI Exit Codes
+
+CloudSentinel implements a standardized exit-code convention:
+
+| Exit Code | Constant | Meaning & Operational Context |
+| :---: | :--- | :--- |
+| **`0`** | `EXIT_SUCCESS` | Clean scan completed with `ScanStatus.COMPLETE` and either zero findings, or `--fail-on-findings` was not set. Also returned for `--help` and `--version`. |
+| **`1`** | `EXIT_SECURITY_FINDINGS` | Complete scan detected $\ge 1$ security findings AND `--fail-on-findings` was specified. Ideal for CI/CD test failure. |
+| **`2`** | `EXIT_PARTIAL_SCAN` | Scan completed with `ScanStatus.PARTIAL` (degraded coverage due to API permission limits, missing dependencies, or unassessed items). **Takes precedence over Code 1.** |
+| **`3`** | `EXIT_AUTH_ERROR` | AWS authentication failure, missing credentials, invalid AWS profile, or STS caller verification failure. |
+| **`4`** | `EXIT_INVALID_ARGS` | Invalid CLI arguments, missing required options, or domain validation error. |
+| **`5`** | `EXIT_RUNTIME_ERROR` | Fatal runtime error (e.g. unable to write report file to disk due to OS filesystem permissions). |
+
+> **Exit Code Precedence:**
+> When both partial scan conditions and security findings are present, `EXIT_PARTIAL_SCAN` (code 2) takes explicit precedence over `EXIT_SECURITY_FINDINGS` (code 1). This ensures that automated pipelines are alerted to degraded or incomplete audit coverage rather than falsely evaluating a partial scan as a definitive assessment.
 
 ---
 
-## 12. Security Model
+## 15. Automated Testing Architecture
 
-- **Authorized Accounts Only:** CloudSentinel should only be executed against AWS accounts where you have explicit authorization to perform security audits.
-- **Read-Only API Contract:** CloudSentinel resource collectors invoke strictly read-only AWS APIs (`get_*`, `list_*`, `describe_*`). No mutating operations exist anywhere in the codebase.
-- **IAM Least Privilege:** Scans should be executed using an IAM identity assigned the AWS-managed **`SecurityAudit`** (`arn:aws:iam::aws:policy/SecurityAudit`) or **`ReadOnlyAccess`** policy.
-- **Credential Safety:** Credentials are never hardcoded, written to disk, or included in scan findings or log messages. CloudSentinel relies entirely on `boto3` credential resolution.
-- **No Automated Remediation:** CloudSentinel identifies misconfigurations and produces actionable remediation guidance; it never automatically modifies cloud infrastructure.
-- **Permissions Enforcement:** AWS authorization is strictly enforced by AWS IAM at the API layer, not by client-side documentation.
+CloudSentinel includes a comprehensive test suite of **727 automated tests** across 17 test modules delivering verification across collectors, evaluation algorithms, security rules, reporters, and CLI scan orchestration.
+
+### Running the Test Suite
+Run tests using `pytest` within the active virtual environment:
+```bash
+python -m pytest
+```
+For verbose output:
+```bash
+python -m pytest -v
+```
+
+### Offline Test Isolation and Network Safeguards
+The test suite in [`tests/conftest.py`](tests/conftest.py) implements safeguards to prevent accidental live network calls during test execution:
+
+1. **Mock AWS Credentials (`aws_credentials_env`)**:
+   An autouse fixture injects dummy AWS environment variables (`AWS_ACCESS_KEY_ID="testing-access-key-id"`, `AWS_EC2_METADATA_DISABLED="true"`), preventing `boto3` from reading local credentials or querying AWS IMDS.
+2. **Socket-Blocking Guard (`block_unmocked_network`)**:
+   ```python
+   @pytest.fixture(autouse=True)
+   def block_unmocked_network(monkeypatch):
+       def guarded_connect(self, *args, **kwargs):
+           raise RuntimeError(
+               "Unexpected network connection attempted during unit test! "
+               "All AWS API interactions must be mocked with botocore.stub.Stubber."
+           )
+       monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+   ```
+   As an additional safeguard, the test fixture monkeypatches `socket.socket.connect` to raise a `RuntimeError` if an unmocked network connection is attempted.
+
+These safeguards help ensure that unit and integration tests run offline without accessing real AWS endpoints or active AWS credentials.
+
+### How Tests Verify the Application
+- **Collector Tests:** Use `botocore.stub.Stubber` to simulate exact AWS API request parameters and return simulated JSON response payloads or API errors (`AccessDenied`, `NoSuchEntity`).
+- **Rule Tests:** Security rules accept normalized in-memory dictionaries. Tests pass synthetic topology fixtures (VPCs, Security Groups, IAM policy documents, CloudTrail trails) directly to `rule.evaluate()`, enabling deterministic testing of edge cases and malformed inputs at high speed.
+- **CLI Tests:** Verify argument parsing, output formatting, report file creation, and exit code resolution across all success and error paths.
 
 ---
 
-## 13. Known Limitations
+## 16. Security Design & Operational Boundaries
 
-- **Single-Account Local Execution:** CloudSentinel evaluates a single target account and configured region per execution. Multi-account automated role assumption is planned for future milestones.
-- **Targeted Scope:** CloudSentinel evaluates S3, IAM, CloudTrail, and VPC networking. It does not currently audit other AWS services (e.g., RDS, EKS, Lambda, Secrets Manager).
-- **Policy Statement vs. Effective Permissions:** `IAM-004` evaluates policy statement grants (`*:*`). It does not calculate effective permissions or simulate the interactions of SCPs, Permissions Boundaries, or session policies.
-- **Control-Plane Network Boundary:** `NET-005` evaluates reachability up to the Elastic Network Interface (ENI). It does not inspect in-guest OS firewalls (such as `iptables` or Windows Defender Firewall) or verify whether an OS process is actively listening on the target port.
-- **Flow Evidence Capping:** Granular reachable flow records in `evidence["reachable_flows"]` are capped at 50 records per finding to maintain concise report sizes.
-- **Transport Scope for Protocol `-1`:** Security Group protocol `"-1"` is expanded into transport protocols TCP (`6`) and UDP (`17`). Non-transport protocols (e.g., ICMP, ESP, GRE) lack bidirectional port flows and are excluded from transport flow correlation.
-- **Independent Framework:** Individual checks map to CIS AWS Foundations Benchmark controls, but CloudSentinel is an independent engineering project and is not certified by CIS.
+### Read-Only Assessment Contract
+CloudSentinel's collectors are restricted to read-only API calls (`Get*`, `List*`, `Describe*`). However, client-side code contracts cannot substitute for cloud-side authorization. Users must always execute CloudSentinel using IAM credentials restricted to read-only policies (e.g. `SecurityAudit`).
 
----
+### Credential Handling Invariants
+- **No Hardcoded Secrets:** Zero access keys, secret keys, or passwords are stored in code, fixtures, or tests.
+- **No Secrets in Reports or Logs:** Findings record resource identifiers, policy statements, and firewall rules; they never log access keys, session tokens, or private payload data.
+- **No On-Disk Secret Storage:** CloudSentinel does not persist temporary credentials to disk.
 
-## 14. Development Roadmap
-
-- [x] **Stage 1:** Core architecture, domain models, and session management.
-- [x] **Stage 2:** Amazon S3, AWS IAM, and AWS CloudTrail collectors and rules.
-- [x] **Stage 3:** Amazon VPC network collectors, 2D NACL evaluator, LPM route resolver, interval-aware `NET-005` cross-direction correlation, and standalone CLI scan orchestrator (`cloudsentinel scan`).
-- [ ] **Stage 4 (Planned):** Multi-account AWS Organizations scanning support via automated IAM role assumption (`sts:AssumeRole`).
-- [ ] **Stage 5 (Planned):** Additional CIS benchmark controls covering Amazon RDS and AWS KMS key rotation.
+### Operational Boundaries & Assumptions
+1. **Single Account / Regional Scope:** CloudSentinel evaluates a single target account and target region per CLI execution. Cross-account automated role assumption is not currently implemented.
+2. **Policy Statements vs. Effective Permissions:** `IAM-004` evaluates explicit policy statement grants. It does not calculate effective permissions by simulating the intersection of Service Control Policies (SCPs), Permissions Boundaries, or session policies.
+3. **Control-Plane Network Inspection:** `NET-005` evaluates routing, gateways, Security Groups, and NACLs. It does not inspect in-guest operating system firewalls (`iptables`, Windows Firewall) or confirm whether an OS service daemon is actively bound to the port.
+4. **Configuration Scanning vs. Penetration Testing:** CloudSentinel is a static configuration scanner. It does not transmit network packets to target instances, probe ports across the internet, or exploit vulnerabilities.
+5. **No Guarantee of Absolute Security:** Identifying misconfigurations reduces risk, but passing all rules does not guarantee an environment is entirely secure. Cloud security requires defense-in-depth across application code, operating systems, identity governance, and runtime monitoring.
 
 ---
 
-## 15. Copyright & Ownership
+## 17. Documentation & Development Roadmap
 
-**Copyright (c) 2026 Ravindra Swami. All rights reserved.**
+### Related Documentation
+- Technical Architecture Specification: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- Security Policy & Disclosure: [`SECURITY.md`](SECURITY.md)
+- Development Guidelines: [`CONTRIBUTING.md`](CONTRIBUTING.md)
 
-This project is the original work and intellectual property of Ravindra Swami. It is developed and maintained as a proprietary cloud security engineering portfolio project. No general license to copy, distribute, modify, or commercially utilize this software is granted. 
+### Development Roadmap
+- [x] **Stage 1 — Core Framework:** Session management, domain models, CLI parser, and terminal/JSON reporters.
+- [x] **Stage 2 — Storage, Identity & Logging:** S3, IAM, and CloudTrail collectors and 11 security rules.
+- [x] **Stage 3 — Network Security & Correlation:** VPC network collector, 2D NACL evaluator, LPM router, `NET-005` multi-layer EC2 exposure correlation, and CLI orchestration.
+- [ ] **Stage 4 (Planned) — Multi-Account Assessment:** Automated cross-account scanning using AWS Organizations and STS role assumption (`sts:AssumeRole`).
+- [ ] **Stage 5 (Planned) — Database & Key Management:** Additional security rules covering Amazon RDS database posture and AWS KMS key rotation controls.
+- [ ] **Stage 6 (Planned) — Standardized Security Export:** Export integration for SARIF (Static Analysis Results Interchange Format) to surface findings in GitHub Security tabs.
 
-Third-party dependencies utilized by this project (including `boto3`, `botocore`, and `pytest`) remain the intellectual property of their respective copyright holders and are governed by their respective licenses.
+---
+
+## 18. Author & Project Information
+
+**Author:** Ravindra Swami
+**GitHub Profile:** [https://github.com/Ravindra1412](https://github.com/Ravindra1412)
+**Repository:** [https://github.com/Ravindra1412/CloudSentinel](https://github.com/Ravindra1412/CloudSentinel)
+
+### Copyright & Ownership Notice
+Copyright (c) 2026 Ravindra Swami. All rights reserved.
+
+This project is developed and maintained as an independent cloud security engineering portfolio project. Third-party dependencies utilized by this project (including `boto3`, `botocore`, and `pytest`) remain the intellectual property of their respective copyright holders.
