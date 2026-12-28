@@ -1,15 +1,22 @@
 # CloudSentinel — AWS Cloud Security Posture Analyzer
 
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB?style=flat-square&logo=python&logoColor=white)
-![AWS Cloud Security](https://img.shields.io/badge/AWS-Cloud%20Security-232F3E?style=flat-square&logo=amazonaws&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-REST%20API-009688?style=flat-square&logo=fastapi&logoColor=white)
+![React 18 + Vite](https://img.shields.io/badge/React%2018-Vite%20+%20Tailwind-61DAFB?style=flat-square&logo=react&logoColor=black)
 ![boto3 >=1.34.0](https://img.shields.io/badge/boto3->=1.34.0-FF9900?style=flat-square&logo=amazonaws&logoColor=white)
-![pytest >=8.0.0](https://img.shields.io/badge/pytest->=8.0.0-0A9EDC?style=flat-square&logo=pytest&logoColor=white)
-![Tests: 727 Passing](https://img.shields.io/badge/Tests-727%20Passing-2EA44F?style=flat-square&logo=githubactions&logoColor=white)
+![Engine Tests: 727 Passing](https://img.shields.io/badge/Engine%20Tests-727%20Passing-2EA44F?style=flat-square&logo=pytest&logoColor=white)
+![API Tests: 23 Passing](https://img.shields.io/badge/API%20Tests-23%20Passing-2EA44F?style=flat-square&logo=pytest&logoColor=white)
+![UI Tests: 15 Passing](https://img.shields.io/badge/UI%20Tests-15%20Passing-2EA44F?style=flat-square&logo=vitest&logoColor=white)
 ![Security: Read-Only Analysis](https://img.shields.io/badge/Security-Read--Only%20Analysis-6f42c1?style=flat-square&logo=securityscorecard&logoColor=white)
 
-A modular, defensive Cloud Security Posture Management (CSPM) engine engineered in Python and `boto3`. CloudSentinel evaluates AWS cloud environments across Identity and Access Management (IAM), Amazon S3 storage, AWS CloudTrail audit logging, and Amazon VPC networking against industry benchmarks (including the CIS AWS Foundations Benchmark).
+A modular, defensive Cloud Security Posture Management (CSPM) project engineered in Python and `boto3`, extended with a **FastAPI REST backend** and an interactive **React security dashboard**. CloudSentinel evaluates AWS configurations across Identity and Access Management (IAM), Amazon S3 storage, AWS CloudTrail audit logging, and Amazon VPC/EC2 networking against industry benchmarks (including controls mapped to the CIS AWS Foundations Benchmark).
 
-CloudSentinel features an advanced multi-layer network exposure correlation engine (`NET-005`) that combines route table Longest-Prefix-Match (LPM) routing, Internet Gateway connectivity, stateful Security Groups, and stateless bidirectional Network ACLs to distinguish potential public compute exposure from isolated perimeter configurations.
+The original **CLI scanner remains fully intact and independent**. The web dashboard wraps the exact same Python engine through FastAPI without duplicating any security rules, and includes a credential-free **Demo Mode** that evaluates simulated collector payloads through all **19 real CloudSentinel rules**.
+
+> **Honesty & Validation Status:**
+> - **Offline & Demo Verified:** All 727 core engine tests, 23 FastAPI/Demo tests, and 15 React Vitest tests run completely offline without AWS credentials or live network access.
+> - **Live AWS Not Yet Validated:** Live AWS scanning has **not** yet been validated against an active AWS account. Do not treat simulated Demo Mode findings as real AWS scan results.
+> - **Portfolio Project:** CloudSentinel is an independent security engineering project — it is not formally CIS-certified, not deployed as a production SaaS platform, and does not cover all AWS services.
 
 ---
 
@@ -36,14 +43,19 @@ CloudSentinel features an advanced multi-layer network exposure correlation engi
 - [11. Installation & Development Setup](#11-installation--development-setup)
 - [12. AWS Configuration & IAM Permissions](#12-aws-configuration--iam-permissions)
 - [13. CLI Usage & Execution Examples](#13-cli-usage--execution-examples)
-- [14. Understanding Scan Results & Exit Codes](#14-understanding-scan-results--exit-codes)
+- [14. Interactive Web Dashboard & Demo Mode](#14-interactive-web-dashboard--demo-mode)
+  - [Dashboard Pages (8 Routes)](#dashboard-pages-8-routes)
+  - [Demo Mode vs. Live AWS Mode](#demo-mode-vs-live-aws-mode)
+  - [Starting the Backend and Frontend (Windows PowerShell)](#starting-the-backend-and-frontend-windows-powershell)
+- [15. FastAPI REST API Overview](#15-fastapi-rest-api-overview)
+- [16. Understanding Scan Results & Exit Codes](#16-understanding-scan-results--exit-codes)
   - [Finding Schema](#finding-schema)
   - [Execution Summary & Accounting](#execution-summary--accounting)
   - [Standardized CLI Exit Codes](#standardized-cli-exit-codes)
-- [15. Automated Testing Architecture](#15-automated-testing-architecture)
-- [16. Security Design & Operational Boundaries](#16-security-design--operational-boundaries)
-- [17. Documentation & Development Roadmap](#17-documentation--development-roadmap)
-- [18. Author & Project Information](#18-author--project-information)
+- [17. Automated Testing Architecture](#17-automated-testing-architecture)
+- [18. Security Design & Operational Boundaries](#18-security-design--operational-boundaries)
+- [19. Documentation & Development Roadmap](#19-documentation--development-roadmap)
+- [20. Author & Project Information](#20-author--project-information)
 
 ---
 
@@ -135,64 +147,88 @@ CloudSentinel implements **19 verified security rules** across four AWS infrastr
 
 ## 4. Technology Stack
 
+### Core Security Engine & CLI
 | Technology | Purpose in Project | Implementation Details |
 | :--- | :--- | :--- |
-| **Python (>= 3.10)** | Core programming language | Developed and verified against Python 3.12.4. Leverages structural pattern matching, strict type annotations, and modern standard libraries. |
-| **`boto3` (>= 1.34.0)** | AWS Software Development Kit (SDK) | Used exclusively for read-only API interactions across S3, IAM, CloudTrail, EC2, STS, and KMS. |
-| **`botocore` (>= 1.34.0)** | Underlying AWS client library | Powers client initialization, error parsing (`ClientError`), and deterministic offline testing via `botocore.stub.Stubber`. |
-| **`ipaddress`** | Standard networking library | Standard Python library used for IPv4/IPv6 parsing, subnet intersection, RFC 1918 private space exclusion, and route table Longest-Prefix-Match resolution. |
-| **`dataclasses` & `enum`** | Domain modeling | Powers typed, self-validating data structures ([`Finding`](cloudsentinel/models/finding.py), [`ExecutionSummary`](cloudsentinel/models/summary.py), [`Severity`](cloudsentinel/models/finding.py), [`ScanStatus`](cloudsentinel/models/summary.py)). |
-| **`argparse`** | CLI parsing & command routing | Implemented in [`cloudsentinel/cli.py`](cloudsentinel/cli.py) with customized error handling to map invalid CLI usage to standardized exit code 4. |
-| **`pytest` (>= 8.0.0)** | Automated test framework | Development dependency executing 727 automated unit, integration, and CLI orchestration tests. |
-| **ANSI Terminal Formatter** | Console reporting | Custom terminal reporter ([`cloudsentinel/reporters/terminal.py`](cloudsentinel/reporters/terminal.py)) producing human-readable ASCII tables with optional color highlighting. |
-| **Structured JSON** | Machine reporting | Custom JSON serializer ([`cloudsentinel/reporters/json_reporter.py`](cloudsentinel/reporters/json_reporter.py)) producing standardized schemas for SIEM ingestion and CI/CD pipelines. |
+| **Python (>= 3.10)** | Core programming language | Verified in `.venv` on Python `3.12.10`. Uses strict type annotations, dataclasses, and standard libraries. |
+| **`boto3` (>= 1.34.0)** | AWS SDK for Python | Used exclusively for read-only API calls across S3, IAM, CloudTrail, EC2, STS, and KMS. |
+| **`botocore` (>= 1.34.0)** | Underlying AWS client library | Powers client configuration, error parsing (`ClientError`), and offline stubbing via `botocore.stub.Stubber`. |
+| **`ipaddress`** | Standard networking library | IPv4/IPv6 CIDR parsing, RFC 1918/reserved exclusion, subnet subtraction, and LPM routing. |
+| **`dataclasses` & `enum`** | Domain modeling | Powers `Finding`, `Severity`, `ExecutionSummary`, and `ScanStatus`. |
+| **`argparse`** | CLI parsing & routing | Implemented in [`cloudsentinel/cli.py`](cloudsentinel/cli.py) with standardized exit codes (`0`–`5`). |
+| **`pytest` (>= 8.0.0)** | Core automated testing | Runs 727 offline engine, collector, rule, reporter, and CLI tests. |
+
+### Web Backend (`backend/`)
+| Technology | Purpose in Project | Implementation Details |
+| :--- | :--- | :--- |
+| **FastAPI** | REST integration layer | Wraps `DOMAIN_REGISTRY`, `invoke_rule()`, `SessionManager`, and `JsonReporter` with zero duplicated security logic. |
+| **Uvicorn** | Local ASGI server | Serves the FastAPI backend on `http://127.0.0.1:8000` with interactive OpenAPI docs at `/api/docs`. |
+| **Pydantic** | Request/response validation | Strict input schemas (`extra="forbid"` rejects unexpected credential fields on `POST /api/scans`). |
+| **`httpx`** | API test client support | Used with FastAPI `TestClient` for offline endpoint and security boundary tests. |
+
+### Interactive Dashboard (`frontend/`)
+| Technology | Purpose in Project | Implementation Details |
+| :--- | :--- | :--- |
+| **React 18 + Vite 6** | Frontend UI & build tooling | Dark CSPM interface with vendor chunk splitting (`vendor-react`, `vendor-charts`, `vendor-icons`). |
+| **Tailwind CSS 3** | Design system & layout | Responsive dark navy/charcoal enterprise-inspired interface for desktop (`1440×900`) and mobile (`390×844`). |
+| **React Router 6** | Client-side routing | Navigation across 8 dedicated dashboard routes with active state and mobile slide-over drawer. |
+| **Recharts 2** | Data visualization | API-bound Severity Distribution donut chart and Findings by Domain bar chart. |
+| **Lucide React** | Iconography | Consistent vector icons across navigation, badges, domain cards, and the `NET-005` topology view. |
+| **Native Fetch API** | HTTP API client | Zero-dependency REST client in `frontend/src/api/client.js` (no browser AWS SDK calls, no `localStorage` secrets). |
+| **Vitest + React Testing Library** | Frontend testing | 15 component and integration tests running in `jsdom`. |
+
+> **Database Decision:** CloudSentinel intentionally does **not** use PostgreSQL, MySQL, or SQLite. Scan job history is held safely in memory (resets on backend restart), and saved live JSON reports persist inside the controlled `reports/` directory.
 
 ---
 
 ## 5. System Architecture
 
-CloudSentinel follows a decoupled pipeline architecture. The diagram below illustrates how configuration requests move through the system:
+CloudSentinel preserves the original standalone Python/Boto3 engine as the single source of truth and extends it with an optional **FastAPI + React** web interface. Both the CLI and the FastAPI backend invoke the exact same collectors, security rules, and reporting models.
 
 ```mermaid
 flowchart TD
-    subgraph AuthLayer["1. Authentication & Session Management"]
-        CLI["CLI Entrypoint (cli.py)"] --> SM["SessionManager (session.py)"]
-        SM --> STS["AWS STS: sts:GetCallerIdentity"]
-        STS --> CID["CallerIdentity (account_id, arn)"]
+    subgraph WebUI["React Dashboard (frontend/, port 5173)"]
+        UI_PAGES["8 Routes: Overview, Findings, S3, IAM, CloudTrail, Network (NET-005), Reports, Scan Control"]
+        UI_CLIENT["Native Fetch API Client + ModeContext (Demo / Live)"]
+        UI_PAGES --> UI_CLIENT
     end
 
-    subgraph CollectionLayer["2. Read-Only Resource Collectors"]
-        CID --> S3C["S3Collector (collectors/s3.py)"]
-        CID --> IAMC["IAMCollector (collectors/iam.py)"]
-        CID --> CTC["CloudTrailCollector (collectors/cloudtrail.py)"]
-        CID --> NETC["NetworkCollector (collectors/network.py)"]
+    subgraph API["FastAPI Integration Layer (backend/, port 8000)"]
+        ROUTES["REST Endpoints + Strict CORS + Pydantic Validation"]
+        STORE["In-Memory ScanStore (single active live scan lock)"]
+        REPOS["ReportRepository (strict reports/ confinement)"]
+        DEMO_FIX["Isolated Demo Fixtures (DEMO-000000000000)"]
+        ROUTES --> STORE
+        ROUTES --> REPOS
+        ROUTES --> DEMO_FIX
     end
 
-    subgraph CorrelationLayer["3. Mathematical Network Correlation"]
-        NETC --> EVAL["evaluator.py (LPM Router & 2D NACL Evaluator)"]
+    subgraph Engine["Existing CloudSentinel Engine (cloudsentinel/ — Unchanged)"]
+        CLI["Standalone CLI (cli.py)"]
+        SM["SessionManager (session.py) -> sts:GetCallerIdentity"]
+        COLL["4 Read-Only Collectors (S3, IAM, CloudTrail, Network)"]
+        EVAL["Network Evaluator (LPM Routes & 2D Stateless NACL)"]
+        RULES["19 Security Rules (DOMAIN_REGISTRY + invoke_rule)"]
+        MODELS["Finding & ExecutionSummary Models"]
+        REPORTERS["TerminalReporter & JsonReporter"]
+
+        CLI --> SM
+        SM --> COLL
+        COLL --> EVAL
+        COLL --> RULES
+        EVAL --> RULES
+        RULES --> MODELS
+        MODELS --> REPORTERS
     end
 
-    subgraph RulesLayer["4. Security Rule Evaluation (19 Rules)"]
-        S3C --> RS3["S3 Rules (S3-001 .. S3-003)"]
-        IAMC --> RIAM["IAM Rules (IAM-001 .. IAM-004)"]
-        CTC --> RCT["CloudTrail Rules (CT-001 .. CT-004)"]
-        EVAL --> RNET["Network Rules (NET-001 .. NET-008)"]
-        NETC --> RNET
+    subgraph AWS["AWS Read-Only APIs (Live Mode / CLI)"]
+        AWS_SVC["S3 · S3Control · IAM · CloudTrail · KMS · EC2 · STS"]
     end
 
-    subgraph ModelLayer["5. Standardized Models & Execution Tracking"]
-        RS3 & RIAM & RCT & RNET --> FIND["Finding Instances (models/finding.py)"]
-        RS3 & RIAM & RCT & RNET --> SUMM["ExecutionSummary (models/summary.py)"]
-        NETC & CTC & S3C & IAMC -.->|"Sync Errors / Limitations"| SUMM
-    end
-
-    subgraph ReportingLayer["6. Output Presentation & File Export"]
-        FIND --> DEDUP["Deduplication & Severity Sort (cli.py)"]
-        DEDUP --> TERM["TerminalReporter (reporters/terminal.py)"]
-        DEDUP --> JSONR["JsonReporter (reporters/json_reporter.py)"]
-        SUMM --> TERM
-        SUMM --> JSONR
-    end
+    UI_CLIENT -->|"HTTP REST (JSON)"| ROUTES
+    STORE -->|"Threadpool execution"| SM
+    DEMO_FIX -.->|"Evaluated offline by real rules (no AWS calls)"| RULES
+    SM -->|"boto3 (Read-Only)"| AWS_SVC
 ```
 
 ### Layer Descriptions
@@ -433,6 +469,43 @@ CloudSentinel/
     ├── test_network_guard.py           # Socket blocker guard verification test
     ├── test_network_rules.py           # NET-001 through NET-008 unit & reliability tests
     └── test_net_005_integration.py     # NET-005 multi-layer network integration tests
+│
+├── backend/                            # FastAPI integration layer (reuses cloudsentinel/)
+│   ├── __init__.py
+│   ├── requirements-api.txt            # Isolated API deps (fastapi, uvicorn, pydantic, httpx)
+│   ├── config.py                       # CORS origins, controlled reports/ dir, settings
+│   ├── schemas.py                      # Pydantic request/response models
+│   ├── main.py                         # FastAPI app factory, CORS, exception handler, REST routes
+│   ├── services/
+│   │   ├── catalog.py                  # Builds 4-domain / 19-check catalog from DOMAIN_REGISTRY
+│   │   ├── security.py                 # Secret/traceback redaction & deterministic finding_id
+│   │   ├── reports.py                  # Path-traversal-safe ReportRepository (reports/ only)
+│   │   ├── scan_store.py               # Thread-safe in-memory scan state & single-scan lock
+│   │   ├── scanner.py                  # Programmatic scan orchestrator reusing existing engine
+│   │   ├── demo_fixtures.py            # Simulated collector payloads (DEMO-000000000000)
+│   │   └── demo_runner.py              # Runs demo fixtures through all 19 real rules
+│   └── tests/                          # 23 offline FastAPI & Demo Mode tests
+│       ├── conftest.py                 # Socket guard & botocore.stub.Stubber helpers
+│       ├── test_api.py                 # API, auth, partial scan, CORS, traversal, redaction tests
+│       └── test_demo_mode.py           # Demo/live isolation, 19-rule & NET-005 demo tests
+│
+└── frontend/                           # React 18 + Vite + Tailwind CSS dashboard
+    ├── package.json
+    ├── vite.config.js                  # Dev server, Vitest config, vendor manualChunks
+    ├── tailwind.config.js
+    ├── .env.example                    # Safe default VITE_API_BASE_URL=http://127.0.0.1:8000
+    └── src/
+        ├── api/client.js               # Native Fetch API wrapper
+        ├── context/ModeContext.jsx     # Explicit demo vs. live mode state
+        ├── utils/severity.js           # Shared severity colors & timestamp formatting
+        ├── components/                 # Sidebar, Header, Layout, DemoBanner, FindingDrawer,
+        │                               # SummaryCard, ChartCard, SeverityBadge, StatusBadge,
+        │                               # DomainSecurityView, Net005Topology, ConfirmScanModal,
+        │                               # LoadingState, EmptyState, ErrorState
+        ├── pages/                      # OverviewPage, FindingsPage, S3SecurityPage,
+        │                               # IamSecurityPage, CloudTrailSecurityPage,
+        │                               # NetworkSecurityPage, ReportsPage, ScanControlPage
+        └── __tests__/                  # 15 Vitest + React Testing Library tests
 ```
 
 ---
@@ -654,7 +727,96 @@ Exits with return code `1` if any security vulnerabilities are discovered, block
 
 ---
 
-## 14. Understanding Scan Results & Exit Codes
+## 14. Interactive Web Dashboard & Demo Mode
+
+CloudSentinel's React dashboard runs alongside the FastAPI backend and presents findings, check catalogs, reports, and scan controls across **8 routes**.
+
+### Dashboard Pages (8 Routes)
+
+| Route | Page | Capabilities |
+| :--- | :--- | :--- |
+| `/` | **Overview** | KPI summary cards, Severity Distribution donut chart, Findings by Domain bar chart, domain quick links, and Recent Findings table with slide-over detail drawer. |
+| `/findings` | **Security Findings** | Backend-driven search (rule ID, title, resource), severity & domain filters, resource ID filter, sorting (severity/title), demo/live tags, and `FindingDrawer` evidence inspection. |
+| `/s3` | **S3 Security** | `S3-001` through `S3-003` check cards, scoped findings, remediation guidance, and note clarifying missing Public Access Block alone does not prove public exposure. |
+| `/iam` | **IAM Security** | `IAM-001` through `IAM-004` check cards and findings, including explicit `IAM-004` scope limitations (no full SCP/boundary/session-policy simulation). |
+| `/cloudtrail` | **CloudTrail Security** | `CT-001` through `CT-004` check cards distinguishing CloudTrail logging from CloudWatch monitoring and noting data events are not automatically logged. |
+| `/network` | **Network Security** | All 8 network checks (`NET-001`–`NET-008`) plus the interactive **`NET-005` 8-layer static reachability correlation visualizer** populated from finding evidence, with an explicitly labeled illustrative private-subnet isolation toggle. |
+| `/reports` | **Reports** | Lists available JSON reports strictly from the controlled scope (`reports/` for live, simulated demo report for demo), severity counts, JSON preview, and safe download. |
+| `/scans` | **Scan Control** | Explicit **Demo Mode** vs **Live AWS Mode** switcher, domain/region selectors, live-scan confirmation modal, and truthful lifecycle states (`WAITING`, `RUNNING`, `COMPLETE`, `PARTIAL`, `FAILED`) with no fake percentage progress. |
+
+### Dashboard Screenshots (Demo Mode — Simulated Data)
+
+> All screenshots below show **Demo Mode** (`DEMO-000000000000`) — simulated collector payloads evaluated offline by CloudSentinel's 19 real rules.
+
+| Overview Dashboard | Security Findings & Evidence Drawer |
+| :---: | :---: |
+| ![Overview Dashboard](docs/screenshots/overview.png) | ![Security Findings Explorer](docs/screenshots/findings.png) |
+
+| Network Security & NET-005 Correlation | JSON Reports Viewer |
+| :---: | :---: |
+| ![Network Security NET-005 Visualizer](docs/screenshots/network-net005.png) | ![JSON Reports Viewer](docs/screenshots/reports.png) |
+
+| Scan Control (Demo / Live Mode Switcher) |
+| :---: |
+| ![Scan Control](docs/screenshots/scan-control.png) |
+
+### Demo Mode vs. Live AWS Mode
+
+- **Demo Mode (Default):** Requires **zero AWS credentials** and makes **zero AWS network calls**. Simulated collector-shaped payloads (using unmistakably simulated identifier `DEMO-000000000000`) are evaluated offline through the **exact same 19 real CloudSentinel rules**, producing internally consistent demo findings (including `NET-005` correlated public bastion/web paths vs. isolated private DB). A persistent `DEMO DATA – SIMULATED AWS FINDINGS` banner is displayed across every page, and every demo record carries `data_source: "demo"` and `is_demo: true`.
+- **Live AWS Mode:** Uses the backend host's standard AWS credential chain via `SessionManager` (credentials are never sent from or stored in the browser). If credentials are missing or denied, the scan truthfully reports `FAILED` (`MISSING_CREDENTIALS` / `ACCESS_DENIED`) and **never falls back to demo data**.
+- **Strict Separation:** Demo findings and reports return HTTP `404` when queried in `mode=live`, and live reports return `404` in `mode=demo`.
+
+### Starting the Backend and Frontend (Windows PowerShell)
+
+> **Windows Note:** If PowerShell execution policy blocks `npm.ps1`, use `npm.cmd` as shown below.
+
+**1. Install optional API & frontend dependencies (first time only):**
+```powershell
+# Install isolated FastAPI backend dependencies into the existing .venv
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements-api.txt
+
+# Install React frontend dependencies locally inside frontend/
+npm.cmd --prefix frontend install
+```
+
+**2. Start the FastAPI backend (Terminal 1):**
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+**3. Start the React dashboard (Terminal 2):**
+```powershell
+cd frontend
+npm.cmd run dev
+```
+
+Open **`http://127.0.0.1:5173`** in your browser. Interactive OpenAPI documentation is available at **`http://127.0.0.1:8000/api/docs`**.
+
+*(Optional)* Configure a custom API base URL by copying `frontend/.env.example` to `frontend/.env` and setting `VITE_API_BASE_URL`.
+
+---
+
+## 15. FastAPI REST API Overview
+
+All endpoints are served under `http://127.0.0.1:8000` with CORS restricted to `http://localhost:5173` and `http://127.0.0.1:5173`. Interactive OpenAPI documentation: **`http://127.0.0.1:8000/api/docs`**.
+
+| Method | Endpoint | Purpose |
+| :--- | :--- | :--- |
+| `GET` | `/api/health` | Service status, scanner version (`0.1.0`), domain count, check count (`19`), active scan state, `demo_mode_available`. |
+| `GET` | `/api/domains` | Authoritative catalog of all 4 domains and 19 security rules loaded from `DOMAIN_REGISTRY`, including scope caveats. |
+| `GET` | `/api/dashboard/overview?mode=demo\|live` | KPI totals, severity counts, domain breakdown, check counts, `rule_finding_counts`, and recent findings. |
+| `GET` | `/api/findings?mode=demo\|live` | Filtered and sorted findings (`severity`, `domain`, `resource_id`, `search`, `sort_by`, `sort_order`). |
+| `GET` | `/api/findings/{finding_id}?mode=demo\|live` | Single finding lookup by deterministic API-layer ID (`fnd-<hash>`). |
+| `GET` | `/api/reports?mode=demo\|live` | Lists demo report (`mode=demo`) or validated JSON reports strictly inside `reports/` (`mode=live`). |
+| `GET` | `/api/reports/{report_id}?mode=demo\|live` | Returns full structured JSON report with `data_source` / `is_demo` metadata. |
+| `GET` | `/api/reports/{report_id}/download?mode=demo\|live` | Downloads validated JSON report with `X-CloudSentinel-Data-Source` header. |
+| `POST` | `/api/scans` | Starts a non-blocking live scan in a worker thread (`202 Accepted`; rejects extra credential fields with `422` and concurrent scans with `409`). |
+| `GET` | `/api/scans/{scan_id}` | Returns truthful job state (`WAITING`, `RUNNING`, `COMPLETE`, `PARTIAL`, `FAILED`), sanitized errors, and `ExecutionSummary`. |
+| `GET` | `/api/scans/{scan_id}/results` | Returns completed scan metadata, summary, and findings (`409` while running). |
+
+---
+
+## 16. Understanding Scan Results & Exit Codes
 
 ### Finding Schema
 
@@ -723,18 +885,30 @@ CloudSentinel implements a standardized exit-code convention:
 
 ---
 
-## 15. Automated Testing Architecture
+## 17. Automated Testing Architecture
 
-CloudSentinel includes a comprehensive test suite of **727 automated tests** across 17 test modules delivering verification across collectors, evaluation algorithms, security rules, reporters, and CLI scan orchestration.
+CloudSentinel maintains three offline automated test suites (**765 total passing tests** — zero live AWS calls):
 
-### Running the Test Suite
-Run tests using `pytest` within the active virtual environment:
-```bash
-python -m pytest
-```
-For verbose output:
-```bash
-python -m pytest -v
+| Suite | Command (Windows PowerShell) | Verified Result |
+| :--- | :--- | :--- |
+| **Core Engine & CLI** (`tests/`) | `.\.venv\Scripts\python.exe -m pytest tests -q` | **`727 passed`** (`0` failed, `0` skipped) |
+| **FastAPI Backend & Demo Mode** (`backend/tests/`) | `.\.venv\Scripts\python.exe -m pytest backend/tests -v` | **`23 passed`** (`1` harmless Starlette `httpx` deprecation warning) |
+| **React Frontend** (`frontend/src/__tests__/`) | `npm.cmd --prefix frontend test` | **`15 passed`** across 2 test files |
+| **Frontend Production Build** | `npm.cmd --prefix frontend run build` | **`✓ built`** (clean vendor chunk splitting, zero chunk-size warnings) |
+
+### Running Tests & Build (PowerShell)
+```powershell
+# 1. Original 727 CloudSentinel engine & CLI tests
+.\.venv\Scripts\python.exe -m pytest tests -q
+
+# 2. FastAPI backend & Demo Mode tests
+.\.venv\Scripts\python.exe -m pytest backend/tests -v
+
+# 3. React frontend tests (Vitest + React Testing Library)
+npm.cmd --prefix frontend test
+
+# 4. Production Vite build
+npm.cmd --prefix frontend run build
 ```
 
 ### Offline Test Isolation and Network Safeguards
@@ -764,7 +938,7 @@ These safeguards help ensure that unit and integration tests run offline without
 
 ---
 
-## 16. Security Design & Operational Boundaries
+## 18. Security Design & Operational Boundaries
 
 ### Read-Only Assessment Contract
 CloudSentinel's collectors are restricted to read-only API calls (`Get*`, `List*`, `Describe*`). However, client-side code contracts cannot substitute for cloud-side authorization. Users must always execute CloudSentinel using IAM credentials restricted to read-only policies (e.g. `SecurityAudit`).
@@ -774,16 +948,25 @@ CloudSentinel's collectors are restricted to read-only API calls (`Get*`, `List*
 - **No Secrets in Reports or Logs:** Findings record resource identifiers, policy statements, and firewall rules; they never log access keys, session tokens, or private payload data.
 - **No On-Disk Secret Storage:** CloudSentinel does not persist temporary credentials to disk.
 
+### Web Layer Security Controls
+- **No Browser Credentials or Storage:** The React frontend never stores credentials in `localStorage`/`sessionStorage`, never sends AWS keys to FastAPI (`extra="forbid"` rejects unknown fields on `POST /api/scans` with HTTP `422`), and never calls AWS endpoints directly.
+- **Restricted CORS & Safe Errors:** FastAPI restricts CORS to local development origins (`http://localhost:5173`, `http://127.0.0.1:5173`), suppresses raw tracebacks behind a generic `500` handler, and redacts AWS key IDs/secret-like tokens from error messages.
+- **Report Path Safety:** `ReportRepository` serves JSON reports strictly from the dedicated `reports/` directory using allowlist ID regex validation and `Path.resolve().is_relative_to(...)` containment to block path traversal and exclude unrelated local files.
+- **Concurrency Safety:** An in-memory lock ensures only one live scan can run at a time (HTTP `409 Conflict` for concurrent requests).
+
 ### Operational Boundaries & Assumptions
-1. **Single Account / Regional Scope:** CloudSentinel evaluates a single target account and target region per CLI execution. Cross-account automated role assumption is not currently implemented.
-2. **Policy Statements vs. Effective Permissions:** `IAM-004` evaluates explicit policy statement grants. It does not calculate effective permissions by simulating the intersection of Service Control Policies (SCPs), Permissions Boundaries, or session policies.
-3. **Control-Plane Network Inspection:** `NET-005` evaluates routing, gateways, Security Groups, and NACLs. It does not inspect in-guest operating system firewalls (`iptables`, Windows Firewall) or confirm whether an OS service daemon is actively bound to the port.
-4. **Configuration Scanning vs. Penetration Testing:** CloudSentinel is a static configuration scanner. It does not transmit network packets to target instances, probe ports across the internet, or exploit vulnerabilities.
-5. **No Guarantee of Absolute Security:** Identifying misconfigurations reduces risk, but passing all rules does not guarantee an environment is entirely secure. Cloud security requires defense-in-depth across application code, operating systems, identity governance, and runtime monitoring.
+1. **Live AWS Not Yet Validated:** While all collectors, rules, and API orchestration paths are verified offline using `botocore.stub.Stubber`, CloudSentinel has **not** yet been validated against an active live AWS account.
+2. **Four-Domain Scope (19 Rules):** Covers S3, IAM, CloudTrail, and VPC/EC2 networking only. Does not audit other AWS services such as RDS, EKS, Lambda, ECS, or Secrets Manager.
+3. **Single Account / Regional Scope:** Evaluates a single target account and configured region per execution. Cross-account automated role assumption is not yet implemented.
+4. **Policy Statements vs. Effective Permissions (`IAM-004`):** `IAM-004` detects statement-level wildcard administrative grants (`*:*`). It does **not** calculate complete effective permissions across AWS Organizations SCPs, Permissions Boundaries, session policies, explicit `Deny` statements, or resource-based policies.
+5. **Control-Plane Network Correlation (`NET-005`):** `NET-005` estimates *potential* public reachability from static AWS configuration up to the ENI. It does **not** perform live port scans, transmit packets, inspect in-guest OS firewalls (`iptables`, Windows Firewall), or verify whether a service daemon is actively listening.
+6. **CloudTrail Data Events:** Default management-event trails do **not** automatically log data events (such as individual S3 `GetObject` or Lambda `Invoke` calls); data events must be explicitly configured via event selectors.
+7. **No Persistent Database:** Scan job state is stored in memory and resets when the FastAPI server restarts. Saved live JSON reports persist inside `reports/`.
+8. **No Certifications or Guarantees:** CloudSentinel is an independent educational/portfolio project — not formally CIS-certified, not a penetration-testing tool, and not a guarantee of complete cloud security.
 
 ---
 
-## 17. Documentation & Development Roadmap
+## 19. Documentation & Development Roadmap
 
 ### Related Documentation
 - Technical Architecture Specification: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
@@ -794,13 +977,15 @@ CloudSentinel's collectors are restricted to read-only API calls (`Get*`, `List*
 - [x] **Stage 1 — Core Framework:** Session management, domain models, CLI parser, and terminal/JSON reporters.
 - [x] **Stage 2 — Storage, Identity & Logging:** S3, IAM, and CloudTrail collectors and 11 security rules.
 - [x] **Stage 3 — Network Security & Correlation:** VPC network collector, 2D NACL evaluator, LPM router, `NET-005` multi-layer EC2 exposure correlation, and CLI orchestration.
-- [ ] **Stage 4 (Planned) — Multi-Account Assessment:** Automated cross-account scanning using AWS Organizations and STS role assumption (`sts:AssumeRole`).
-- [ ] **Stage 5 (Planned) — Database & Key Management:** Additional security rules covering Amazon RDS database posture and AWS KMS key rotation controls.
-- [ ] **Stage 6 (Planned) — Standardized Security Export:** Export integration for SARIF (Static Analysis Results Interchange Format) to surface findings in GitHub Security tabs.
+- [x] **Stage 4 — Full-Stack Web Dashboard & Demo Mode:** FastAPI REST integration layer, offline Demo Mode executing all 19 real rules, React/Vite/Tailwind dashboard (8 routes, interactive `NET-005` visualizer, reports viewer, truthful scan control), automated tests, and vendor chunk-split build.
+- [ ] **Future — Live AWS Sandbox Validation:** End-to-end validation against an authorized read-only AWS sandbox account.
+- [ ] **Future — Persistent Scan History:** Optional SQLite/PostgreSQL storage proposal for historical scan trending.
+- [ ] **Future — Multi-Account Assessment:** Automated cross-account scanning using AWS Organizations and `sts:AssumeRole`.
+- [ ] **Future — Expanded Service Coverage & SARIF:** Additional rules (e.g., RDS, KMS key rotation) and SARIF export for GitHub Security tabs.
 
 ---
 
-## 18. Author & Project Information
+## 20. Author & Project Information
 
 **Author:** Ravindra Swami
 **GitHub Profile:** [https://github.com/Ravindra1412](https://github.com/Ravindra1412)

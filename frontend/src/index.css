@@ -1,0 +1,40 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    background-color: #0b0f17;
+    color: #e2e8f0;
+  }
+
+  /* Subtle dark scrollbars matching the CSPM surface palette */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #0b0f17;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #243248;
+    border-radius: 4px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #334663;
+  }
+}
+
+.cs-card {
+  @apply rounded-xl border border-[#1f2a3e] bg-[#111827];
+}
+
+.cs-card-hover {
+  @apply transition-colors duration-150 hover:border-[#2d3c56] hover:bg-[#141c2e];
+}

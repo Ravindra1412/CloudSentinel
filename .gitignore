@@ -1,5 +1,6 @@
 # Virtual environment
 .venv/
+.venv_old/
 venv/
 ENV/
 env/
@@ -22,6 +23,7 @@ credentials
 *.token
 .env
 .env.*
+!.env.example
 secrets.json
 
 # IDE & Editor files
@@ -43,4 +45,8 @@ dist/
 # Generated scan reports
 report.json
 *.report.json
+/*-report.json
 reports/
+
+# Frontend dependencies
+node_modules/

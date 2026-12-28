@@ -13,7 +13,7 @@ CloudSentinel identifies security risks, compliance drifts, and network exposure
 CloudSentinel is explicitly designed as a read-only assessment framework.
 
 ### A. Read-Only API Code Contract
-All resource collectors in [`cloudsentinel/collectors/`](file:///d:/Cybersecurity-Projects/CloudSentil_Project/cloudsentinel/collectors) inherit from `BaseCollector` and are programmed to invoke only non-mutating AWS API operations:
+All resource collectors in [`cloudsentinel/collectors/`](cloudsentinel/collectors) inherit from `BaseCollector` and are programmed to invoke only non-mutating AWS API operations:
 - **Session & Identity:** `sts:GetCallerIdentity`.
 - **Amazon S3 Storage:** `s3:ListAllMyBuckets`, `s3:GetBucketLocation`, `s3:GetBucketAcl`, `s3:GetBucketPolicy`, `s3:GetBucketPolicyStatus`, `s3:GetEncryptionConfiguration`, `s3:GetBucketPublicAccessBlock`, `s3control:GetPublicAccessBlock`.
 - **AWS IAM:** `iam:GetAccountSummary`, `iam:GetAccountAuthorizationDetails`, `iam:GetPolicy`, `iam:GetPolicyVersion`.
@@ -33,7 +33,7 @@ CloudSentinel contains **zero code for resource creation, configuration mutation
 CloudSentinel delegates credential resolution to the official AWS SDK for Python (`boto3`) and does not implement custom credential storage or parsing.
 
 ### A. Credential Provider Chain
-The [`SessionManager`](file:///d:/Cybersecurity-Projects/CloudSentil_Project/cloudsentinel/session.py) initializes sessions via standard `boto3.Session`, honoring the AWS standard credential provider chain:
+The [`SessionManager`](cloudsentinel/session.py) initializes sessions via standard `boto3.Session`, honoring the AWS standard credential provider chain:
 1. Environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`).
 2. Shared credentials file (`~/.aws/credentials`).
 3. AWS config file (`~/.aws/config`, supporting CLI profiles via `profile_name`).
@@ -42,7 +42,7 @@ The [`SessionManager`](file:///d:/Cybersecurity-Projects/CloudSentil_Project/clo
 
 ### B. Secret Protection Invariants
 - **No Hardcoded Credentials:** CloudSentinel source files, tests, and configuration files contain zero hardcoded AWS access keys, secret keys, or API tokens.
-- **No Secret Values in Findings or Logs:** The finding models ([`Finding`](file:///d:/Cybersecurity-Projects/CloudSentil_Project/cloudsentinel/models/finding.py)) and summary objects ([`ExecutionSummary`](file:///d:/Cybersecurity-Projects/CloudSentil_Project/cloudsentinel/models/summary.py)) record resource identifiers (ARNs, IDs, CIDRs, port numbers, and policy statement structures). They never capture, log, or export secret keys, passwords, session tokens, or private payload data.
+- **No Secret Values in Findings or Logs:** The finding models ([`Finding`](cloudsentinel/models/finding.py)) and summary objects ([`ExecutionSummary`](cloudsentinel/models/summary.py)) record resource identifiers (ARNs, IDs, CIDRs, port numbers, and policy statement structures). They never capture, log, or export secret keys, passwords, session tokens, or private payload data.
 - **Local Configuration Safety:** CloudSentinel does not write credentials, temporary sessions, or access keys to disk.
 
 ---
@@ -115,33 +115,51 @@ When executing CloudSentinel against AWS environments, operators must observe th
 
 ---
 
-## 6. Offline Testing and Network Safety
+## 6. Web Dashboard & FastAPI API Security Model
 
-The automated test suite (recorded audit baseline of 571 tests across 17 test modules: 571 passed, 0 failed, 0 errors, 0 skipped) is engineered to execute completely offline, preventing accidental network traffic to live AWS infrastructure.
+When operating CloudSentinel through the FastAPI backend (`backend/`) and React dashboard (`frontend/`), the following additional controls are enforced:
+
+- **Restricted CORS:** FastAPI allows only local development frontend origins (`http://localhost:5173`, `http://127.0.0.1:5173`) with `allow_credentials=False` and methods restricted to `GET` and `POST`.
+- **Strict Request Validation & Credential Rejection:** Request schemas use Pydantic with `ConfigDict(extra="forbid")`. Unexpected fields (such as AWS access keys or secret keys submitted in `POST /api/scans`) are rejected with HTTP `422`.
+- **No Browser Credentials or Storage:** The React frontend never accepts AWS secret keys, never calls AWS APIs directly, and does not use `localStorage` or `sessionStorage`.
+- **Secret & Traceback Redaction:** `backend/services/security.py` redacts AWS key ID patterns (`AKIA`/`ASIA`/`AROA`/`AIDA`) and secret/token key-value pairs and strips multi-line tracebacks from API errors. A global unhandled exception handler returns a generic HTTP `500` JSON response.
+- **Report Path Traversal Protection:** `ReportRepository` restricts JSON report reads and downloads strictly to the configured `reports/` directory via allowlist ID regex validation and `Path.resolve().is_relative_to(...)` containment. Pre-existing root-level report files are never listed or served.
+- **Demo / Live Data Isolation:** Demo fixtures use synthetic identifier `DEMO-000000000000`, carry `data_source: "demo"` and `is_demo: true`, and are strictly separated from live scan storage and reports (`404` on cross-mode requests). Failed live scans never fall back to demo data.
+- **Concurrency Safety:** Only one live scan can run at a time (in-memory lock returning HTTP `409 Conflict` for concurrent attempts).
+
+> **Validation Status:** Live AWS scanning has **not** yet been validated against an active AWS account. All automated tests and Demo Mode evaluations run offline.
+
+---
+
+## 7. Offline Testing and Network Safety
+
+The automated test suite (**765 total passing tests**: **727** core engine tests across 17 test modules in `tests/`, **23** backend/Demo Mode tests in `backend/tests/`, and **15** React frontend tests in `frontend/src/__tests__/`) executes completely offline, preventing accidental network traffic to live AWS infrastructure.
 
 ### Test Isolation Architecture
-1. **Mock AWS Credential Fixture ([`tests/conftest.py`](file:///d:/Cybersecurity-Projects/CloudSentil_Project/tests/conftest.py)):**  
+1. **Mock AWS Credential Fixture ([`tests/conftest.py`](tests/conftest.py)):**  
    An automated pytest fixture (`aws_credentials_env`) sets dummy environment variables (`testing-access-key-id`, `testing-secret-access-key`) and sets `AWS_EC2_METADATA_DISABLED = "true"`. This prevents `boto3` from attempting to resolve credentials against local user configuration files or the EC2 Instance Metadata Service (IMDS).
 2. **Botocore Client Stubbing:**  
    All AWS service interactions in tests are stubbed using `botocore.stub.Stubber`. API requests are intercepted in-memory by botocore event handlers, simulating both successful payloads and realistic AWS error codes (`AccessDenied`, `NoSuchEntity`, `ThrottlingException`).
-3. **Socket-Level Blocking Guard ([`tests/test_network_guard.py`](file:///d:/Cybersecurity-Projects/CloudSentil_Project/tests/test_network_guard.py)):**  
+3. **Socket-Level Blocking Guard ([`tests/test_network_guard.py`](tests/test_network_guard.py)):**  
    A mandatory fixture (`block_unmocked_network`) monkeypatches Python's standard `socket.socket.connect` to raise a `RuntimeError` if any test attempts to establish an external TCP connection.
    - *Verification Scope:* The socket guard prevents unexpected network egress initiated through Python's standard socket library. It does not inspect external system processes or non-Python network routines (none of which are used in this project).
 
 ---
 
-## 7. Sensitive Information and Git Hygiene
+## 8. Sensitive Information and Git Hygiene
 
 Operators and contributors must ensure that sensitive operational data is never committed to version control.
 
 ### .gitignore Protections
-The repository's [`.gitignore`](file:///d:/Cybersecurity-Projects/CloudSentil_Project/.gitignore) file explicitly blocks standard secret and credential artifacts:
+The repository's [`.gitignore`](.gitignore) file explicitly blocks standard secret and credential artifacts:
 - `.aws/` (local AWS CLI profiles and credential files)
 - `credentials`
 - `*.pem`, `*.key`, `*.token` (private keys, certificates, and authentication tokens)
 - `.env`, `.env.*` (local environment variable definitions)
 - `secrets.json`
-- Python virtual environments (`.venv/`, `venv/`, `env/`)
+- Python virtual environments (`.venv/`, `.venv_old/`, `venv/`, `env/`)
+- Frontend dependencies & build outputs (`node_modules/`, `dist/`)
+- Generated scan reports (`report.json`, `*.report.json`, `/*-report.json`, `reports/`)
 - Bytecode caches (`__pycache__/`, `*.pyc`)
 
 ### Operator Best Practices
@@ -150,7 +168,7 @@ The repository's [`.gitignore`](file:///d:/Cybersecurity-Projects/CloudSentil_Pr
 
 ---
 
-## 8. Vulnerability Reporting and Responsible Disclosure
+## 9. Vulnerability Reporting and Responsible Disclosure
 
 Security assessments and security tooling must adhere to responsible disclosure principles.
 
@@ -162,7 +180,7 @@ If you identify a security defect, logic vulnerability, credential exposure risk
 
 ---
 
-## 9. Scope and Technical Limitations
+## 10. Scope and Technical Limitations
 
 CloudSentinel is an analytical security scanner and possesses clear operational boundaries:
 
@@ -175,7 +193,7 @@ CloudSentinel is an analytical security scanner and possesses clear operational 
 
 ---
 
-## 10. Proprietary Notice
+## 11. Proprietary Notice
 
 **Copyright (c) 2026 Ravindra Swami. All rights reserved.**
 

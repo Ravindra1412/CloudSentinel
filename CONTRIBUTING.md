@@ -56,7 +56,7 @@ Authorized contributors must adhere to CloudSentinel's established pipeline arch
                   └──────────────────────────────┘
 ```
 
-> **CLI Architecture:** The standalone Command-Line Interface (CLI) and scan orchestrator are implemented in [`cloudsentinel/cli.py`](file:///d:/Cybersecurity-Projects/CloudSentil_Project/cloudsentinel/cli.py) with module entry point [`cloudsentinel/__main__.py`](file:///d:/Cybersecurity-Projects/CloudSentil_Project/cloudsentinel/__main__.py). Rules and collectors remain completely decoupled from the CLI layer and must never depend on global CLI state.
+> **CLI Architecture:** The standalone Command-Line Interface (CLI) and scan orchestrator are implemented in [`cloudsentinel/cli.py`](cloudsentinel/cli.py) with module entry point [`cloudsentinel/__main__.py`](cloudsentinel/__main__.py). Rules and collectors remain completely decoupled from the CLI layer and must never depend on global CLI state.
 
 ---
 
@@ -117,7 +117,7 @@ All code must conform to the defensive, strongly typed engineering standards ref
 
 ## 5. Adding a Security Rule
 
-Every security check inherits from [`BaseRule`](file:///d:/Cybersecurity-Projects/CloudSentil_Project/cloudsentinel/rules/base.py) in `cloudsentinel/rules/base.py`.
+Every security check inherits from [`BaseRule`](cloudsentinel/rules/base.py) in `cloudsentinel/rules/base.py`.
 
 ### Implementation Pattern
 
@@ -209,7 +209,7 @@ class ExampleSecurityRule(BaseRule):
 
 ## 6. Adding a Resource Collector
 
-Every collector inherits from [`BaseCollector`](file:///d:/Cybersecurity-Projects/CloudSentil_Project/cloudsentinel/collectors/base.py) in `cloudsentinel/collectors/base.py`.
+Every collector inherits from [`BaseCollector`](cloudsentinel/collectors/base.py) in `cloudsentinel/collectors/base.py`.
 
 ### Implementation Pattern
 
@@ -281,7 +281,7 @@ Automated testing is mandatory for every collector, evaluator, rule, and reporte
 ### The 100% Offline Testing Mandate
 Tests must execute completely offline without AWS credentials or live network egress. This invariant is enforced by two mechanisms:
 1. **AWS Stubbing (`botocore.stub.Stubber`):** All AWS SDK clients in unit tests must be stubbed using `Stubber`. Tests define expected API calls, parameters, and simulated responses.
-2. **Socket Interception Guard ([`tests/test_network_guard.py`](file:///d:/Cybersecurity-Projects/CloudSentil_Project/tests/test_network_guard.py)):** Pytest fixture `block_unmocked_network` monkeypatches `socket.socket.connect`. If any test initiates an external network call, the connection is aborted with a `RuntimeError`.
+2. **Socket Interception Guard ([`tests/test_network_guard.py`](tests/test_network_guard.py)):** Pytest fixture `block_unmocked_network` monkeypatches `socket.socket.connect`. If any test initiates an external network call, the connection is aborted with a `RuntimeError`.
 
 ### Running Tests
 Execute the entire offline test suite using the local virtual environment:
